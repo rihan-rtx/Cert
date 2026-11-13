@@ -98,3 +98,4 @@ public class EmailOutboxCrashRecoveryIntegrationTest extends BaseIntegrationTest
         assertEquals("PENDING", status);
     }
 }
+

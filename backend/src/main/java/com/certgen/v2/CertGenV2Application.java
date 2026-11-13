@@ -19,3 +19,4 @@ public class CertGenV2Application {
         SpringApplication.run(CertGenV2Application.class, args);
     }
 }
+

@@ -87,3 +87,4 @@ public class WorkerFencingTokenIntegrationTest extends BaseIntegrationTest {
         assertEquals(worker2, finalWorker);
     }
 }
+

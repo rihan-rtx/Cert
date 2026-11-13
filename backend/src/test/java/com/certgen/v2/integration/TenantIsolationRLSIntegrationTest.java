@@ -106,3 +106,4 @@ public class TenantIsolationRLSIntegrationTest extends BaseIntegrationTest {
         }
     }
 }
+

@@ -124,3 +124,4 @@ export const VerificationModal: React.FC<VerificationModalProps> = ({ certId, on
     </div>
   );
 };
+

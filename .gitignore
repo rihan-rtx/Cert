@@ -1,4 +1,5 @@
 target/
+**/target/
 *.class
 .settings/
 .project
@@ -6,3 +7,9 @@ target/
 .factorypath
 *.log
 .DS_Store
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.idea/
+*.iml

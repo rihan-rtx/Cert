@@ -1,0 +1,17 @@
+spring:
+  application:
+    name: certgen-backend-test
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: false
+
+app:
+  tenant-hmac-secret: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  jwt:
+    secret: supersecretjwtkeythatisatleast256bitslongforhs256signatureverification1234
+    expiration-ms: 3600000

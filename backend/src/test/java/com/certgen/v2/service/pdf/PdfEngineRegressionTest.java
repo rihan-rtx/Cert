@@ -20,6 +20,7 @@ import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionJavaScript;
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionLaunch;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
+import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -282,6 +283,88 @@ public class PdfEngineRegressionTest {
                 }
             }
             assertTrue(qrDecoded, "QR Code in PDF must be decodable and match verification URL");
+        }
+    }
+
+    @Test
+    @DisplayName("Visual Parity: Verify pixel rendering parity between canvas coordinates and PDFBox rasterized output")
+    void testVisualParityAndPixelAlignment() throws Exception {
+        // Plain blank background to isolate drawn pixels
+        byte[] blankPdf;
+        try (PDDocument doc = new PDDocument()) {
+            doc.addPage(new PDPage(new PDRectangle(0, 0, 800, 600)));
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            doc.save(baos);
+            blankPdf = baos.toByteArray();
+        }
+
+        LayoutDefinitionDto layout = new LayoutDefinitionDto();
+        layout.setCanvasWidth(800);
+        layout.setCanvasHeight(600);
+
+        // Place a high-contrast dark box in the center: x=0.30, y=0.40, w=0.40, h=0.20
+        // Visual bounds in pixels at 72 DPI: Left=240, Top=240, Width=320, Height=120
+        LayoutElementDto elem = new LayoutElementDto();
+        elem.setId("test_title");
+        elem.setType("text");
+        elem.setKey("title");
+        elem.setX(0.30f);
+        elem.setY(0.40f);
+        elem.setWidth(0.40f);
+        elem.setHeight(0.20f);
+        elem.setFontSize(36.0f);
+        elem.setFontFamily("HELVETICA");
+        elem.setFontStyle("BOLD");
+        elem.setColor("#000000");
+        elem.setAlignment("CENTER");
+        layout.setElements(List.of(elem));
+
+        Map<String, String> data = Map.of("title", "VERIFIED CREDENTIAL");
+
+        byte[] renderedPdf = renderEngineService.renderCertificate(blankPdf, "PDF", layout, data);
+
+        // Render page with PDFRenderer at exact 72 DPI (1:1 with PDF points)
+        try (PDDocument doc = Loader.loadPDF(renderedPdf)) {
+            PDFRenderer renderer = new PDFRenderer(doc);
+            BufferedImage image = renderer.renderImageWithDPI(0, 72.0f);
+
+            assertEquals(800, image.getWidth(), "Rendered image width should equal 800 points");
+            assertEquals(600, image.getHeight(), "Rendered image height should equal 600 points");
+
+            // Verify that text pixels exist in the expected bounding box region:
+            // x between 240 and 560, y between 240 and 360
+            boolean foundDrawnPixelInExpectedRegion = false;
+            for (int x = 240; x < 560; x++) {
+                for (int y = 240; y < 360; y++) {
+                    int rgb = image.getRGB(x, y);
+                    int red = (rgb >> 16) & 0xFF;
+                    int green = (rgb >> 8) & 0xFF;
+                    int blue = rgb & 0xFF;
+                    // If not white, it is drawn text
+                    if (red < 200 || green < 200 || blue < 200) {
+                        foundDrawnPixelInExpectedRegion = true;
+                        break;
+                    }
+                }
+                if (foundDrawnPixelInExpectedRegion) break;
+            }
+            assertTrue(foundDrawnPixelInExpectedRegion, "Rendered text pixels must appear inside target visual bounding box");
+
+            // Verify that corners/margins (0,0 to 100,100) have ZERO drawn text
+            boolean cornerEmpty = true;
+            for (int x = 0; x < 100; x++) {
+                for (int y = 0; y < 100; y++) {
+                    int rgb = image.getRGB(x, y);
+                    int red = (rgb >> 16) & 0xFF;
+                    int green = (rgb >> 8) & 0xFF;
+                    int blue = rgb & 0xFF;
+                    if (red < 240 || green < 240 || blue < 240) {
+                        cornerEmpty = false;
+                        break;
+                    }
+                }
+            }
+            assertTrue(cornerEmpty, "Margins outside the element box must remain clean and unpolluted");
         }
     }
 

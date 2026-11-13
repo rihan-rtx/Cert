@@ -1,18 +1,30 @@
-import React, { useState } from 'react';
-import { Award, ShieldCheck, CreditCard, LayoutTemplate, Search, ArrowLeft } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Award, ShieldCheck, CreditCard, LayoutTemplate, Search, ArrowLeft, UploadCloud } from 'lucide-react';
 import { TemplateDesigner } from './components/TemplateDesigner';
+import { IssuanceDashboard } from './components/IssuanceDashboard';
+import { VerificationModal } from './components/VerificationModal';
 import { templateApi } from './api/templateApi';
 import { LayoutDefinition } from './types/template';
 
 export const App: React.FC = () => {
   const [currentView, setCurrentView] = useState<'home' | 'designer'>('home');
   const [certQuery, setCertQuery] = useState('');
+  const [showIssuanceModal, setShowIssuanceModal] = useState(false);
+  const [activeVerifyId, setActiveVerifyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Check for ?certId= query param in URL (e.g. /verify?certId=CERT-1234)
+    const params = new URLSearchParams(window.location.search);
+    const certIdParam = params.get('certId');
+    if (certIdParam) {
+      setActiveVerifyId(certIdParam);
+    }
+  }, []);
 
   const handleVerify = (e: React.FormEvent) => {
     e.preventDefault();
     if (!certQuery.trim()) return;
-    // Client-side quick search / API hook (preserving /verify?certId=...)
-    window.location.href = `/verify?certId=${encodeURIComponent(certQuery.trim())}`;
+    setActiveVerifyId(certQuery.trim());
   };
 
   const handleSaveTemplate = async (
@@ -66,7 +78,7 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          <nav className="flex items-center space-x-6">
+          <nav className="flex items-center space-x-5">
             <button
               onClick={() => setCurrentView('home')}
               className={`text-sm font-medium transition ${currentView === 'home' ? 'text-indigo-600 font-semibold' : 'text-slate-600 hover:text-indigo-600'}`}
@@ -80,12 +92,19 @@ export const App: React.FC = () => {
               <LayoutTemplate className="w-4 h-4 mr-1 text-indigo-500" />
               <span>Canvas Designer</span>
             </button>
+            <button
+              onClick={() => setShowIssuanceModal(true)}
+              className="text-sm font-medium text-slate-600 hover:text-indigo-600 transition inline-flex items-center space-x-1"
+            >
+              <UploadCloud className="w-4 h-4 mr-1 text-indigo-500" />
+              <span>Bulk Issuance</span>
+            </button>
             <a href="#wallet" className="text-sm font-medium text-slate-600 hover:text-indigo-600 transition">Wallet & Billing</a>
             <button
-              onClick={() => setCurrentView('designer')}
+              onClick={() => setShowIssuanceModal(true)}
               className="text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 px-4 py-2 rounded-lg transition shadow-sm"
             >
-              Open Designer
+              Issue Certificates
             </button>
           </nav>
         </div>
@@ -142,14 +161,18 @@ export const App: React.FC = () => {
             <span className="inline-block mt-4 text-xs font-semibold text-indigo-600">Launch Designer &rarr;</span>
           </div>
 
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition">
+          <div
+            onClick={() => setShowIssuanceModal(true)}
+            className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition cursor-pointer hover:border-indigo-300"
+          >
             <div className="w-10 h-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center mb-4">
-              <ShieldCheck className="w-5 h-5" />
+              <UploadCloud className="w-5 h-5" />
             </div>
-            <h3 className="text-lg font-bold text-slate-900 mb-2">Vector Background Preservation</h3>
+            <h3 className="text-lg font-bold text-slate-900 mb-2">Bulk Issuance & Queue</h3>
             <p className="text-sm text-slate-600">
-              Pure vector PDFBox overlay engine. Backgrounds are never rasterized to bitmaps, guaranteeing crisp vector line-art and minimal file sizes.
+              Streamed CSV and XLSX ingestion (up to 50k rows), asynchronous SKIP LOCKED queue worker, configurable duplicate policies, and on-demand streamed ZIP.
             </p>
+            <span className="inline-block mt-4 text-xs font-semibold text-emerald-600">Issue Certificates &rarr;</span>
           </div>
 
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition">
@@ -163,6 +186,16 @@ export const App: React.FC = () => {
           </div>
         </div>
       </main>
+
+      {/* Issuance Modal */}
+      {showIssuanceModal && (
+        <IssuanceDashboard onClose={() => setShowIssuanceModal(false)} />
+      )}
+
+      {/* Verification Modal */}
+      {activeVerifyId && (
+        <VerificationModal certId={activeVerifyId} onClose={() => setActiveVerifyId(null)} />
+      )}
 
       {/* Footer */}
       <footer className="border-t border-slate-200 bg-white py-6">

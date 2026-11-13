@@ -152,3 +152,4 @@ public class JwtRbacSecurityIntegrationTest extends BaseIntegrationTest {
                 .andExpect(jsonPath("$.role").value("ORG_ADMIN"));
     }
 }
+

@@ -134,3 +134,4 @@ public class AuthService {
         return new AuthResponse(token, adminId, null, email, "SUPER_ADMIN");
     }
 }
+

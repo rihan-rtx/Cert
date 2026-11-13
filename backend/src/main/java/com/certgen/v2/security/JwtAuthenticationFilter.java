@@ -33,8 +33,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     ) throws ServletException, IOException {
         String token = resolveToken(request);
 
-        try {
-            if (StringUtils.hasText(token)) {
+        if (StringUtils.hasText(token)) {
+            try {
                 Claims claims = jwtTokenService.validateAndExtractClaims(token);
                 String userId = claims.getSubject();
                 String role = claims.get("role", String.class);
@@ -53,17 +53,18 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         TenantContextHolder.setSuperAdmin(false);
                     }
                 }
+            } catch (Exception e) {
+                SecurityContextHolder.clearContext();
+                TenantContextHolder.clear();
+                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                response.setContentType("application/json");
+                response.getWriter().write("{\"error\":\"Invalid or expired JWT token\"}");
+                return;
             }
+        }
 
+        try {
             filterChain.doFilter(request, response);
-
-        } catch (Exception e) {
-            SecurityContextHolder.clearContext();
-            TenantContextHolder.clear();
-            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-            response.setContentType("application/json");
-            response.getWriter().write("{\"error\":\"Invalid or expired JWT token\"}");
-            return;
         } finally {
             TenantContextHolder.clear();
         }

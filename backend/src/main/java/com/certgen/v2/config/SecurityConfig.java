@@ -48,12 +48,16 @@ public class SecurityConfig {
                                 "/api/v1/auth/**",
                                 "/verify/**",
                                 "/api/v1/verify/**",
+                                "/uploads/templates/**",
                                 "/actuator/health",
                                 "/actuator/info"
                         ).permitAll()
 
                         // Platform Super Admin RBAC (Strictly platform_admins)
                         .requestMatchers("/api/superadmin/**").hasRole("SUPER_ADMIN")
+
+                        // Template Management RBAC (ORG_ADMIN and ISSUER)
+                        .requestMatchers("/api/templates/**").hasAnyRole("ORG_ADMIN", "ISSUER")
 
                         // Organization Admin RBAC
                         .requestMatchers("/api/v1/admin/**").hasRole("ORG_ADMIN")

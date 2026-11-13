@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
-import { Award, ShieldCheck, CreditCard, LayoutTemplate, Search } from 'lucide-react';
+import { Award, ShieldCheck, CreditCard, LayoutTemplate, Search, ArrowLeft } from 'lucide-react';
+import { TemplateDesigner } from './components/TemplateDesigner';
+import { templateApi } from './api/templateApi';
+import { LayoutDefinition } from './types/template';
 
 export const App: React.FC = () => {
+  const [currentView, setCurrentView] = useState<'home' | 'designer'>('home');
   const [certQuery, setCertQuery] = useState('');
 
   const handleVerify = (e: React.FormEvent) => {
@@ -11,12 +15,48 @@ export const App: React.FC = () => {
     window.location.href = `/verify?certId=${encodeURIComponent(certQuery.trim())}`;
   };
 
+  const handleSaveTemplate = async (
+    name: string,
+    layout: LayoutDefinition,
+    bgFileUrl: string,
+    bgType: 'PDF' | 'PNG' | 'JPG'
+  ) => {
+    await templateApi.createTemplate(name, layout, bgFileUrl, bgType);
+    alert('Template version successfully saved and published!');
+  };
+
+  const handlePreviewTemplate = async (
+    layout: LayoutDefinition,
+    bgFileUrl: string,
+    bgType: 'PDF' | 'PNG' | 'JPG'
+  ): Promise<string> => {
+    return templateApi.previewTemplate(layout, bgFileUrl, bgType);
+  };
+
+  if (currentView === 'designer') {
+    return (
+      <div className="relative">
+        <button
+          onClick={() => setCurrentView('home')}
+          className="fixed bottom-6 left-6 z-50 flex items-center space-x-2 bg-slate-900 text-white px-4 py-2.5 rounded-full shadow-xl hover:bg-slate-800 text-sm font-medium transition"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Exit Designer</span>
+        </button>
+        <TemplateDesigner
+          onSave={handleSaveTemplate}
+          onPreview={handlePreviewTemplate}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
       {/* Top Navigation */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-50">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-3 cursor-pointer" onClick={() => setCurrentView('home')}>
             <div className="p-2 bg-indigo-600 rounded-lg text-white shadow-md shadow-indigo-200">
               <Award className="w-6 h-6" />
             </div>
@@ -27,11 +67,25 @@ export const App: React.FC = () => {
           </div>
 
           <nav className="flex items-center space-x-6">
-            <a href="#verify" className="text-sm font-medium text-slate-600 hover:text-indigo-600 transition">Verify Certificate</a>
-            <a href="#templates" className="text-sm font-medium text-slate-600 hover:text-indigo-600 transition">Templates</a>
+            <button
+              onClick={() => setCurrentView('home')}
+              className={`text-sm font-medium transition ${currentView === 'home' ? 'text-indigo-600 font-semibold' : 'text-slate-600 hover:text-indigo-600'}`}
+            >
+              Verify Certificate
+            </button>
+            <button
+              onClick={() => setCurrentView('designer')}
+              className="text-sm font-medium text-slate-600 hover:text-indigo-600 transition inline-flex items-center space-x-1"
+            >
+              <LayoutTemplate className="w-4 h-4 mr-1 text-indigo-500" />
+              <span>Canvas Designer</span>
+            </button>
             <a href="#wallet" className="text-sm font-medium text-slate-600 hover:text-indigo-600 transition">Wallet & Billing</a>
-            <button className="text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 px-4 py-2 rounded-lg transition shadow-sm">
-              Sign In
+            <button
+              onClick={() => setCurrentView('designer')}
+              className="text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 px-4 py-2 rounded-lg transition shadow-sm"
+            >
+              Open Designer
             </button>
           </nav>
         </div>
@@ -48,7 +102,7 @@ export const App: React.FC = () => {
             Issuing Verifiable Digital Credentials at Enterprise Scale
           </h1>
           <p className="mt-4 text-lg text-slate-600">
-            Multi-tenant certificate engine with vector PDF preservation, row-level security isolation, and automated bulk distribution.
+            Multi-tenant certificate engine with vector PDF preservation, row-level security isolation, interactive Fabric.js designer, and automated bulk distribution.
           </p>
 
           {/* Quick Verification Search Box (Backward Compatible with v1) */}
@@ -60,11 +114,11 @@ export const App: React.FC = () => {
                 placeholder="Enter Certificate ID (e.g. CERT-1715421987654)..."
                 value={certQuery}
                 onChange={(e) => setCertQuery(e.target.value)}
-                className="w-full px-2 py-2 text-slate-800 placeholder-slate-400 focus:outline-none text-sm"
+                className="w-full bg-transparent border-none text-slate-800 placeholder-slate-400 text-sm focus:outline-none"
               />
               <button
                 type="submit"
-                className="bg-indigo-600 hover:bg-indigo-700 text-white font-medium px-5 py-2.5 rounded-xl text-sm transition shrink-0"
+                className="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition shadow-md shadow-indigo-200 shrink-0 ml-2"
               >
                 Verify
               </button>
@@ -72,43 +126,49 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Feature Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mt-12">
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition">
-            <div className="w-12 h-12 bg-indigo-50 text-indigo-600 rounded-xl flex items-center justify-center mb-4">
-              <LayoutTemplate className="w-6 h-6" />
+        {/* Feature Cards Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mt-16">
+          <div
+            onClick={() => setCurrentView('designer')}
+            className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition cursor-pointer hover:border-indigo-300"
+          >
+            <div className="w-10 h-10 bg-indigo-50 text-indigo-600 rounded-xl flex items-center justify-center mb-4">
+              <LayoutTemplate className="w-5 h-5" />
             </div>
-            <h3 className="text-lg font-bold text-slate-900 mb-2">Vector PDF Engine</h3>
+            <h3 className="text-lg font-bold text-slate-900 mb-2">Interactive Vector Designer</h3>
             <p className="text-sm text-slate-600">
-              Preserves vector graphics and embedded fonts by appending PDF content streams using Apache PDFBox 3.x.
+              Fabric.js visual editor supporting single-page vector PDF background ingestion, normalized coordinate transformations, and dynamic placeholders.
+            </p>
+            <span className="inline-block mt-4 text-xs font-semibold text-indigo-600">Launch Designer &rarr;</span>
+          </div>
+
+          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition">
+            <div className="w-10 h-10 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center mb-4">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <h3 className="text-lg font-bold text-slate-900 mb-2">Vector Background Preservation</h3>
+            <p className="text-sm text-slate-600">
+              Pure vector PDFBox overlay engine. Backgrounds are never rasterized to bitmaps, guaranteeing crisp vector line-art and minimal file sizes.
             </p>
           </div>
 
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition">
-            <div className="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center mb-4">
-              <ShieldCheck className="w-6 h-6" />
+            <div className="w-10 h-10 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center mb-4">
+              <CreditCard className="w-5 h-5" />
             </div>
-            <h3 className="text-lg font-bold text-slate-900 mb-2">Cryptographic HMAC RLS</h3>
+            <h3 className="text-lg font-bold text-slate-900 mb-2">Two-Stage Credit Wallet</h3>
             <p className="text-sm text-slate-600">
-              Tamper-proof PostgreSQL Row-Level Security verified through server-signed HMAC SHA-256 tokens.
-            </p>
-          </div>
-
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition">
-            <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center mb-4">
-              <CreditCard className="w-6 h-6" />
-            </div>
-            <h3 className="text-lg font-bold text-slate-900 mb-2">Prepaid Credit Ledger</h3>
-            <p className="text-sm text-slate-600">
-              Two-stage credit reservation and settlement with strict event-specific idempotency and zero underflow.
+              Transaction-isolated credit reservation, Razorpay automated top-ups, and effectively-once background task recovery.
             </p>
           </div>
         </div>
       </main>
 
       {/* Footer */}
-      <footer className="bg-white border-t border-slate-200 py-6 mt-16 text-center text-xs text-slate-500">
-        Digital Certificate Generator v2 &copy; {new Date().getFullYear()}. Preserving full v1 backward compatibility.
+      <footer className="border-t border-slate-200 bg-white py-6">
+        <div className="max-w-7xl mx-auto px-4 text-center text-xs text-slate-500">
+          Digital Certificate Generator v2 &bull; Multi-Tenant B2B Digital Credential Platform &bull; Java 21 & React 18
+        </div>
       </footer>
     </div>
   );

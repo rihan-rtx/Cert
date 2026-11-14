@@ -111,6 +111,12 @@ public class BatchJobService {
     public int retryFailedTasks(UUID tenantId, UUID batchId) {
         tenantContextService.applyTenantContext(tenantId);
 
+        // Remove any orphaned or partial certificates from previously failed tasks to avoid unique constraint collisions
+        jdbcTemplate.update(
+                "DELETE FROM certificates WHERE job_task_id IN (" +
+                "  SELECT id FROM job_tasks WHERE batch_job_id = ? AND organization_id = ? AND status IN ('FAILED', 'DEAD_LETTER')" +
+                ")", batchId, tenantId);
+
         String updateTasksSql = "UPDATE job_tasks " +
                 "SET status = 'PENDING', priority = 20, retry_count = 0, error_message = NULL, " +
                 "worker_id = NULL, fence_token = fence_token + 1 " +

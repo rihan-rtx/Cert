@@ -1,6 +1,7 @@
 package com.certgen.v2.service;
 
 import com.certgen.v2.security.TenantContextService;
+import com.certgen.v2.service.storage.StorageService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -13,7 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -35,6 +35,7 @@ public class BatchZipService {
     private final JdbcTemplate adminJdbcTemplate;
     private final CertificateIssuanceService certificateService;
     private final TenantContextService tenantContextService;
+    private final StorageService storageService;
     private final Path scratchPath;
 
     public BatchZipService(
@@ -42,11 +43,13 @@ public class BatchZipService {
             @Qualifier("superAdminJdbcTemplate") JdbcTemplate adminJdbcTemplate,
             CertificateIssuanceService certificateService,
             TenantContextService tenantContextService,
+            StorageService storageService,
             @Value("${app.storage.scratch-dir:uploads/scratch/zips}") String scratchDir) {
         this.jdbcTemplate = jdbcTemplate;
         this.adminJdbcTemplate = adminJdbcTemplate;
         this.certificateService = certificateService;
         this.tenantContextService = tenantContextService;
+        this.storageService = storageService;
         this.scratchPath = Paths.get(scratchDir).toAbsolutePath().normalize();
         try {
             Files.createDirectories(this.scratchPath);
@@ -104,37 +107,53 @@ public class BatchZipService {
     }
 
     /**
-     * Generates a temporary scratch ZIP on disk with a strict 24-hour expiration lifecycle.
-     * Records zip_file_url and zip_expires_at in batch_jobs.
+     * Generates a temporary scratch ZIP on SSD scratch disk, then uploads to Cloudflare R2 / StorageService
+     * with a strict 24-hour expiration lifecycle per V2_UPDATE_PLAN.md line 1111.
      */
     @Transactional
-    public Path generateAndStoreBatchZip(UUID organizationId, UUID batchJobId) throws Exception {
+    public String generateAndStoreBatchZip(UUID organizationId, UUID batchJobId) throws Exception {
         tenantContextService.applyTenantContext(organizationId);
 
         Files.createDirectories(scratchPath);
-        Path targetZip = scratchPath.resolve("batch-" + batchJobId + ".zip");
+        Path scratchZip = scratchPath.resolve("scratch-" + batchJobId + ".zip");
 
-        try (FileOutputStream fos = new FileOutputStream(targetZip.toFile())) {
-            streamBatchZip(organizationId, batchJobId, fos);
+        try {
+            // 1. Stream to local SSD scratch disk to bound memory consumption
+            try (FileOutputStream fos = new FileOutputStream(scratchZip.toFile())) {
+                streamBatchZip(organizationId, batchJobId, fos);
+            }
+
+            // 2. Upload to Cloudflare R2 Object Storage / StorageService
+            String assetUrl = storageService.storeBatchZipAsset("batch-" + batchJobId + ".zip", scratchZip);
+
+            // 3. Persist 24-hour TTL in metadata
+            Instant expiresAt = Instant.now().plus(24, ChronoUnit.HOURS);
+            jdbcTemplate.update(
+                    "UPDATE batch_jobs SET zip_file_url = ?, zip_expires_at = ? WHERE id = ? AND organization_id = ?",
+                    assetUrl, Timestamp.from(expiresAt), batchJobId, organizationId
+            );
+
+            log.info("Stored temporary bulk ZIP archive for batch {} at {} expiring at {}", batchJobId, assetUrl, expiresAt);
+            return assetUrl;
+        } finally {
+            // 4. Ensure local scratch disk file is cleaned up after upload
+            try {
+                Files.deleteIfExists(scratchZip);
+            } catch (Exception ignored) {}
         }
-
-        Instant expiresAt = Instant.now().plus(24, ChronoUnit.HOURS);
-        jdbcTemplate.update(
-                "UPDATE batch_jobs SET zip_file_url = ?, zip_expires_at = ? WHERE id = ? AND organization_id = ?",
-                targetZip.toUri().toString(), Timestamp.from(expiresAt), batchJobId, organizationId
-        );
-
-        log.info("Generated temporary bulk ZIP archive for batch {} expiring at {}", batchJobId, expiresAt);
-        return targetZip;
     }
 
     /**
-     * Scheduled hourly cleaner to purge expired temporary ZIP archives and reclaim disk space.
-     * Runs cross-tenant via platform superadmin connection.
+     * Scheduled hourly cleaner to purge expired temporary ZIP archives and reclaim storage.
+     * Uses SKIP LOCKED across multiple application instances to ensure strictly-once deletion.
      */
     @Scheduled(fixedDelay = 3600000)
+    @Transactional
     public int purgeExpiredZipFiles() {
-        String queryExpired = "SELECT id, zip_file_url FROM batch_jobs WHERE zip_expires_at IS NOT NULL AND zip_expires_at < NOW()";
+        String queryExpired = "SELECT id, zip_file_url FROM batch_jobs " +
+                "WHERE zip_expires_at IS NOT NULL AND zip_expires_at < NOW() " +
+                "FOR UPDATE SKIP LOCKED";
+
         List<Map<String, Object>> expiredBatches = adminJdbcTemplate.queryForList(queryExpired);
 
         int purged = 0;
@@ -142,12 +161,11 @@ public class BatchZipService {
             UUID batchId = (UUID) row.get("id");
             String zipUrl = (String) row.get("zip_file_url");
 
-            if (zipUrl != null) {
+            if (zipUrl != null && !zipUrl.isBlank()) {
                 try {
-                    Path p = zipUrl.startsWith("file:") ? Paths.get(URI.create(zipUrl)) : Paths.get(zipUrl);
-                    Files.deleteIfExists(p);
+                    storageService.deleteAsset(zipUrl);
                 } catch (Exception e) {
-                    log.warn("Could not delete expired physical ZIP file {}: {}", zipUrl, e.getMessage());
+                    log.warn("Could not delete expired asset from storage {}: {}", zipUrl, e.getMessage());
                 }
             }
 

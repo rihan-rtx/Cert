@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.UUID;
 
@@ -19,11 +20,14 @@ public class LocalStorageService implements StorageService {
 
     private static final Logger log = LoggerFactory.getLogger(LocalStorageService.class);
     private final Path storageDirectory;
+    private final Path tempZipDirectory;
 
     public LocalStorageService(@Value("${app.storage.local-dir:./uploads/templates}") String storagePath) {
         this.storageDirectory = Paths.get(storagePath).toAbsolutePath().normalize();
+        this.tempZipDirectory = this.storageDirectory.getParent().resolve("temp-zips").normalize();
         try {
             Files.createDirectories(this.storageDirectory);
+            Files.createDirectories(this.tempZipDirectory);
             log.info("Initialized template storage directory at: {}", this.storageDirectory);
         } catch (IOException e) {
             log.error("Failed to create storage directory {}: {}", this.storageDirectory, e.getMessage());
@@ -54,16 +58,26 @@ public class LocalStorageService implements StorageService {
     }
 
     @Override
+    public String storeBatchZipAsset(String filename, Path localScratchFile) throws IOException {
+        Files.createDirectories(this.tempZipDirectory);
+        String uniqueFilename = UUID.randomUUID() + "_" + filename;
+        Path targetPath = this.tempZipDirectory.resolve(uniqueFilename).normalize();
+
+        Files.copy(localScratchFile, targetPath, StandardCopyOption.REPLACE_EXISTING);
+        log.info("Stored temporary batch ZIP at {}", targetPath);
+
+        return "/uploads/temp-zips/" + uniqueFilename;
+    }
+
+    @Override
     public byte[] loadAsset(String fileUrl) throws IOException {
         if (fileUrl == null || fileUrl.isBlank()) {
             throw new IllegalArgumentException("File URL cannot be empty");
         }
 
-        String filename = Paths.get(fileUrl).getFileName().toString();
-        Path targetPath = this.storageDirectory.resolve(filename).normalize();
-
+        Path targetPath = resolvePath(fileUrl);
         if (!Files.exists(targetPath)) {
-            throw new IOException("Template asset file not found: " + targetPath);
+            throw new IOException("Asset file not found: " + targetPath);
         }
 
         return Files.readAllBytes(targetPath);
@@ -72,9 +86,20 @@ public class LocalStorageService implements StorageService {
     @Override
     public void deleteAsset(String fileUrl) throws IOException {
         if (fileUrl == null || fileUrl.isBlank()) return;
-        String filename = Paths.get(fileUrl).getFileName().toString();
-        Path targetPath = this.storageDirectory.resolve(filename).normalize();
+        Path targetPath = resolvePath(fileUrl);
         Files.deleteIfExists(targetPath);
     }
-}
 
+    private Path resolvePath(String fileUrl) {
+        if (fileUrl.startsWith("/uploads/templates/")) {
+            return this.storageDirectory.resolve(fileUrl.substring("/uploads/templates/".length())).normalize();
+        } else if (fileUrl.startsWith("/uploads/temp-zips/")) {
+            return this.tempZipDirectory.resolve(fileUrl.substring("/uploads/temp-zips/".length())).normalize();
+        } else if (fileUrl.startsWith("/uploads/")) {
+            return this.storageDirectory.getParent().resolve(fileUrl.substring("/uploads/".length())).normalize();
+        } else {
+            String filename = Paths.get(fileUrl).getFileName().toString();
+            return this.storageDirectory.resolve(filename).normalize();
+        }
+    }
+}

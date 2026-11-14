@@ -7,6 +7,7 @@ import com.certgen.v2.service.BatchJobService;
 import com.certgen.v2.service.BatchQueueWorker;
 import com.certgen.v2.service.BatchZipService;
 import com.certgen.v2.service.BulkIngestionService;
+import com.certgen.v2.service.storage.StorageService;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,11 +18,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.InputStream;
-import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -37,16 +33,19 @@ public class BatchController {
     private final BatchJobService batchJobService;
     private final BatchZipService batchZipService;
     private final BatchQueueWorker queueWorker;
+    private final StorageService storageService;
 
     public BatchController(
             BulkIngestionService bulkIngestionService,
             BatchJobService batchJobService,
             BatchZipService batchZipService,
-            BatchQueueWorker queueWorker) {
+            BatchQueueWorker queueWorker,
+            StorageService storageService) {
         this.bulkIngestionService = bulkIngestionService;
         this.batchJobService = batchJobService;
         this.batchZipService = batchZipService;
         this.queueWorker = queueWorker;
+        this.storageService = storageService;
     }
 
     @PostMapping(value = "/api/batches/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -109,12 +108,13 @@ public class BatchController {
 
         BatchJobResponseDto batch = batchJobService.getBatch(tenantId, batchId);
         if (batch.zipFileUrl() != null && batch.zipExpiresAt() != null && batch.zipExpiresAt().isAfter(Instant.now())) {
-            Path p = batch.zipFileUrl().startsWith("file:") ? Paths.get(URI.create(batch.zipFileUrl())) : Paths.get(batch.zipFileUrl());
-            if (Files.exists(p)) {
-                try (InputStream fis = Files.newInputStream(p)) {
-                    fis.transferTo(response.getOutputStream());
-                    return;
-                }
+            try {
+                byte[] zipBytes = storageService.loadAsset(batch.zipFileUrl());
+                response.getOutputStream().write(zipBytes);
+                response.getOutputStream().flush();
+                return;
+            } catch (Exception e) {
+                log.warn("Could not load cached ZIP from storage ({}), falling back to on-demand stream: {}", batch.zipFileUrl(), e.getMessage());
             }
         }
 

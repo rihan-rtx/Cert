@@ -84,6 +84,29 @@ public class R2StorageService implements StorageService {
     }
 
     @Override
+    public String storeBatchZipAsset(String filename, java.nio.file.Path localScratchFile) throws IOException {
+        String key = "temp-zips/" + UUID.randomUUID() + "_" + filename;
+
+        if (s3Client != null) {
+            try {
+                PutObjectRequest putReq = PutObjectRequest.builder()
+                        .bucket(bucketName)
+                        .key(key)
+                        .contentType("application/zip")
+                        .build();
+
+                s3Client.putObject(putReq, RequestBody.fromFile(localScratchFile));
+                log.info("Uploaded temporary bulk ZIP to Cloudflare R2: {}/{}", bucketName, key);
+            } catch (Exception e) {
+                log.error("Failed to upload ZIP to Cloudflare R2: {}", e.getMessage(), e);
+                throw new IOException("Failed to upload ZIP to Cloudflare R2: " + e.getMessage(), e);
+            }
+        }
+
+        return publicBaseUrl + "/" + key;
+    }
+
+    @Override
     public byte[] loadAsset(String fileUrl) throws IOException {
         if (s3Client == null) {
             throw new IOException("R2 Client is not configured");

@@ -3,6 +3,8 @@ package com.certgen.v2.service;
 import com.certgen.v2.dto.WalletResponseDto;
 import com.certgen.v2.dto.WalletTransactionDto;
 import com.certgen.v2.security.TenantContextService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -18,6 +20,8 @@ import java.util.UUID;
 
 @Service
 public class WalletService {
+
+    private static final Logger log = LoggerFactory.getLogger(WalletService.class);
 
     private final JdbcTemplate jdbcTemplate;
     private final TenantContextService tenantContextService;
@@ -105,7 +109,29 @@ public class WalletService {
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void settleCredits(UUID organizationId, BigDecimal creditsToCharge, BigDecimal creditsToRefund, UUID batchId) {
+        settleBatch(organizationId, batchId, creditsToCharge, creditsToRefund);
+    }
+
+    /**
+     * Atomically settles batch credits and updates batch_jobs metadata with crash-recovery idempotency.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void settleBatch(UUID organizationId, UUID batchJobId, BigDecimal creditsToCharge, BigDecimal creditsToRefund) {
         tenantContextService.applyTenantContext(organizationId);
+
+        // Check if settlement was already recorded in wallet ledger for this batch
+        Integer existingCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM wallet_transactions WHERE organization_id = ? AND reference_type = 'BATCH_JOB' AND reference_id = ? AND type IN ('CHARGE', 'REFUND')",
+                Integer.class,
+                organizationId,
+                batchJobId.toString()
+        );
+        if (existingCount != null && existingCount > 0) {
+            log.info("Batch {} already settled in wallet ledger; ensuring batch_jobs metadata consistency", batchJobId);
+            jdbcTemplate.update("UPDATE batch_jobs SET credits_charged = ? WHERE id = ? AND credits_charged = 0", creditsToCharge, batchJobId);
+            return;
+        }
+
         String selectSql = "SELECT id, available_balance, reserved_balance FROM wallets WHERE organization_id = ? FOR UPDATE";
         Map<String, Object> wallet = jdbcTemplate.queryForMap(selectSql, organizationId);
 
@@ -129,7 +155,7 @@ public class WalletService {
             String chargeSql = "INSERT INTO wallet_transactions " +
                     "(organization_id, wallet_id, idempotency_key, amount, type, reference_type, reference_id, balance_after) " +
                     "VALUES (?, ?, ?, ?, 'CHARGE', 'BATCH_JOB', ?, ?) ON CONFLICT (idempotency_key) DO NOTHING";
-            jdbcTemplate.update(chargeSql, organizationId, walletId, "BATCH_CHARGE:" + batchId, creditsToCharge.negate(), batchId.toString(), newAvailable);
+            jdbcTemplate.update(chargeSql, organizationId, walletId, "BATCH_CHARGE:" + batchJobId, creditsToCharge.negate(), batchJobId.toString(), newAvailable);
         }
 
         // Record refund entry if > 0
@@ -137,8 +163,12 @@ public class WalletService {
             String refundSql = "INSERT INTO wallet_transactions " +
                     "(organization_id, wallet_id, idempotency_key, amount, type, reference_type, reference_id, balance_after) " +
                     "VALUES (?, ?, ?, ?, 'REFUND', 'BATCH_JOB', ?, ?) ON CONFLICT (idempotency_key) DO NOTHING";
-            jdbcTemplate.update(refundSql, organizationId, walletId, "BATCH_REFUND:" + batchId, creditsToRefund, batchId.toString(), newAvailable);
+            jdbcTemplate.update(refundSql, organizationId, walletId, "BATCH_REFUND:" + batchJobId, creditsToRefund, batchJobId.toString(), newAvailable);
         }
+
+        // Atomically update batch_jobs credits_charged within the same transaction
+        jdbcTemplate.update("UPDATE batch_jobs SET credits_charged = ? WHERE id = ?", creditsToCharge, batchJobId);
+        log.info("Successfully settled batch {} atomically: charged={}, refunded={}", batchJobId, creditsToCharge, creditsToRefund);
     }
 
     /**
@@ -178,6 +208,18 @@ public class WalletService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void settleSingleCertificate(UUID organizationId, BigDecimal credits, String certificateId, boolean isSuccess) {
         tenantContextService.applyTenantContext(organizationId);
+
+        // Idempotency check: don't settle twice
+        Integer existingCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM wallet_transactions WHERE organization_id = ? AND reference_type = 'CERTIFICATE' AND reference_id = ? AND type IN ('CHARGE', 'REFUND')",
+                Integer.class,
+                organizationId,
+                certificateId
+        );
+        if (existingCount != null && existingCount > 0) {
+            return;
+        }
+
         String selectSql = "SELECT id, available_balance, reserved_balance FROM wallets WHERE organization_id = ? FOR UPDATE";
         Map<String, Object> wallet = jdbcTemplate.queryForMap(selectSql, organizationId);
 

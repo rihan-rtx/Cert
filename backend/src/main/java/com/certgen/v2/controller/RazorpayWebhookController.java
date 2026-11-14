@@ -56,6 +56,7 @@ public class RazorpayWebhookController {
             String paymentId = paymentEntity.path("id").asText();
             String orderId = paymentEntity.path("order_id").asText();
             String paymentStatus = paymentEntity.path("status").asText();
+            String currency = paymentEntity.has("currency") ? paymentEntity.path("currency").asText("INR") : "INR";
 
             BigDecimal amountInr = null;
             if (paymentEntity.has("amount")) {
@@ -69,7 +70,8 @@ public class RazorpayWebhookController {
                     orderId,
                     paymentId,
                     paymentStatus,
-                    amountInr
+                    amountInr,
+                    currency
             );
 
             return switch (result) {

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.web.servlet.MockMvc;
 
 import javax.crypto.Mac;
@@ -444,5 +445,173 @@ public class RazorpayAndBillingIntegrationTest extends BaseIntegrationTest {
                 orgId
         );
         assertEquals(new BigDecimal("10.00"), balance);
+    }
+
+    @Test
+    @DisplayName("Razorpay webhook: non-INR currency is rejected with 400")
+    void testWebhookCurrencyMismatchRejection() throws Exception {
+        UUID orgId = createTestOrganization("Currency Mismatch Org", "curr-org-" + UUID.randomUUID());
+        initializeWallet(orgId, new BigDecimal("25.00"), BigDecimal.ZERO);
+        var pkg = creditPackageService.createPackage("USD Pack", new BigDecimal("100.00"), new BigDecimal("100.00"), true);
+        var order = razorpayPaymentService.createPaymentOrder(orgId, pkg.id());
+
+        String payload = String.format("""
+                {
+                  "event": "payment.captured",
+                  "event_id": "wh_curr_%s",
+                  "payload": {
+                    "payment": {
+                      "entity": {
+                        "id": "pay_usd_%s",
+                        "order_id": "%s",
+                        "status": "captured",
+                        "amount": 10000,
+                        "currency": "USD"
+                      }
+                    }
+                  }
+                }
+                """, UUID.randomUUID(), UUID.randomUUID(), order.razorpayOrderId());
+
+        byte[] rawBytes = payload.getBytes(StandardCharsets.UTF_8);
+        String signature = calculateWebhookSignature(rawBytes);
+
+        mockMvc.perform(post("/api/webhooks/razorpay")
+                        .header("X-Razorpay-Signature", signature)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(rawBytes))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("REJECTED_UNAUTHORIZED_STATUS"));
+
+        // Balance untouched
+        BigDecimal balance = adminJdbcTemplate.queryForObject(
+                "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class,
+                orgId
+        );
+        assertEquals(new BigDecimal("25.00"), balance);
+    }
+
+    @Test
+    @DisplayName("Batch settlement: atomic settlement and crash-recovery idempotency")
+    void testBatchSettlementCrashRecoveryIdempotency() {
+        UUID orgId = createTestOrganization("Batch Settlement Org", "batch-settle-" + UUID.randomUUID());
+        initializeWallet(orgId, new BigDecimal("500.00"), BigDecimal.ZERO);
+
+        // Create dummy template version for foreign key
+        UUID templateId = UUID.randomUUID();
+        adminJdbcTemplate.update(
+                "INSERT INTO templates (id, organization_id, name) VALUES (?, ?, 'Batch Tpl')",
+                templateId, orgId
+        );
+        UUID versionId = UUID.randomUUID();
+        adminJdbcTemplate.update(
+                "INSERT INTO template_versions (id, organization_id, template_id, version_number, background_file_url, background_type, page_width, page_height, orientation, layout_json) " +
+                "VALUES (?, ?, ?, 1, 'https://example.com/bg.pdf', 'PDF', 842, 595, 'LANDSCAPE', '{\"elements\":[]}'::jsonb)",
+                versionId, orgId, templateId
+        );
+
+        UUID batchId = UUID.randomUUID();
+        adminJdbcTemplate.update(
+                "INSERT INTO batch_jobs (id, organization_id, template_version_id, status, total_records, processed_records, successful_records, failed_records, credits_reserved, credits_charged) " +
+                "VALUES (?, ?, ?, 'PROCESSING', 300, 300, 200, 100, 300.00, 0.00)",
+                batchId, orgId, versionId
+        );
+
+        // Reserve 300 credits
+        walletService.reserveCredits(orgId, new BigDecimal("300.00"), batchId);
+
+        BigDecimal balanceAfterReserve = adminJdbcTemplate.queryForObject(
+                "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class,
+                orgId
+        );
+        BigDecimal reservedAfterReserve = adminJdbcTemplate.queryForObject(
+                "SELECT reserved_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class,
+                orgId
+        );
+        assertEquals(new BigDecimal("200.00"), balanceAfterReserve);
+        assertEquals(new BigDecimal("300.00"), reservedAfterReserve);
+
+        // Stage 1 settlement: 200 successes charged, 100 failures refunded
+        walletService.settleBatch(orgId, batchId, new BigDecimal("200.00"), new BigDecimal("100.00"));
+
+        BigDecimal balanceAfterSettle = adminJdbcTemplate.queryForObject(
+                "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class,
+                orgId
+        );
+        BigDecimal reservedAfterSettle = adminJdbcTemplate.queryForObject(
+                "SELECT reserved_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class,
+                orgId
+        );
+        BigDecimal chargedInBatch = adminJdbcTemplate.queryForObject(
+                "SELECT credits_charged FROM batch_jobs WHERE id = ?",
+                BigDecimal.class,
+                batchId
+        );
+
+        assertEquals(new BigDecimal("300.00"), balanceAfterSettle, "Available balance should be original 500 minus 200 charge = 300");
+        assertEquals(new BigDecimal("0.00"), reservedAfterSettle, "Reserved balance should be 0");
+        assertEquals(new BigDecimal("200.00"), chargedInBatch, "batch_jobs credits_charged should be 200.00");
+
+        // Verify ledger transactions
+        Integer chargeCount = adminJdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM wallet_transactions WHERE organization_id = ? AND reference_type = 'BATCH_JOB' AND reference_id = ? AND type = 'CHARGE'",
+                Integer.class, orgId, batchId.toString()
+        );
+        Integer refundCount = adminJdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM wallet_transactions WHERE organization_id = ? AND reference_type = 'BATCH_JOB' AND reference_id = ? AND type = 'REFUND'",
+                Integer.class, orgId, batchId.toString()
+        );
+        assertEquals(1, chargeCount);
+        assertEquals(1, refundCount);
+
+        // Stage 2: Simulate retry / duplicate settlement call after worker restart
+        assertDoesNotThrow(() ->
+                walletService.settleBatch(orgId, batchId, new BigDecimal("200.00"), new BigDecimal("100.00"))
+        );
+
+        // Verify balances remain identical and not double-charged or double-refunded
+        BigDecimal finalAvailable = adminJdbcTemplate.queryForObject(
+                "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class,
+                orgId
+        );
+        BigDecimal finalReserved = adminJdbcTemplate.queryForObject(
+                "SELECT reserved_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class,
+                orgId
+        );
+        assertEquals(new BigDecimal("300.00"), finalAvailable, "Balance must not change on duplicate settlement");
+        assertEquals(new BigDecimal("0.00"), finalReserved, "Reserved must remain 0");
+
+        Integer finalChargeCount = adminJdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM wallet_transactions WHERE organization_id = ? AND reference_type = 'BATCH_JOB' AND reference_id = ? AND type = 'CHARGE'",
+                Integer.class, orgId, batchId.toString()
+        );
+        assertEquals(1, finalChargeCount, "Ledger must still have exactly 1 charge entry");
+    }
+
+    @Test
+    @DisplayName("Production safety: rejects placeholder keys and simulated orders in prod profile")
+    void testProductionSafetyChecks() {
+        MockEnvironment prodEnv = new MockEnvironment();
+        prodEnv.setActiveProfiles("prod");
+
+        RazorpayPaymentService prodService = new RazorpayPaymentService(
+                creditPackageService,
+                null,
+                null,
+                prodEnv,
+                "rzp_test_placeholder",
+                "secret",
+                "webhook_secret"
+        );
+
+        assertThrows(IllegalStateException.class, prodService::validateConfiguration,
+                "Must throw IllegalStateException if running in prod profile with placeholder key");
     }
 }

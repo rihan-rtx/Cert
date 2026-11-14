@@ -11,6 +11,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 import java.util.HashMap;
@@ -127,5 +129,17 @@ public class DualDataSourceConfig {
     @Bean(name = "superAdminJdbcTemplate")
     public JdbcTemplate superAdminJdbcTemplate(@Qualifier("superAdminDataSource") DataSource superAdminDataSource) {
         return new JdbcTemplate(superAdminDataSource);
+    }
+
+    @Bean(name = "transactionManager")
+    @Primary
+    public PlatformTransactionManager transactionManager(DataSource routingDataSource) {
+        return new DataSourceTransactionManager(routingDataSource);
+    }
+
+    @Bean(name = "superAdminTransactionManager")
+    public PlatformTransactionManager superAdminTransactionManager(
+            @Qualifier("superAdminDataSource") DataSource superAdminDataSource) {
+        return new DataSourceTransactionManager(superAdminDataSource);
     }
 }

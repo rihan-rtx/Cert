@@ -266,8 +266,7 @@ public class BatchQueueWorker {
                 java.math.BigDecimal creditsToCharge = unitCost.multiply(java.math.BigDecimal.valueOf(successful));
                 java.math.BigDecimal creditsToRefund = reserved.subtract(creditsToCharge);
 
-                walletService.settleCredits(organizationId, creditsToCharge, creditsToRefund, batchJobId);
-                adminJdbcTemplate.update("UPDATE batch_jobs SET credits_charged = ? WHERE id = ?", creditsToCharge, batchJobId);
+                walletService.settleBatch(organizationId, batchJobId, creditsToCharge, creditsToRefund);
                 log.info("Settled credits for batch {}: charged={}, refunded={}", batchJobId, creditsToCharge, creditsToRefund);
             }
         } catch (Exception e) {

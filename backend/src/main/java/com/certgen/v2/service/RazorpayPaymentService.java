@@ -5,11 +5,13 @@ import com.certgen.v2.dto.PaymentOrderResponseDto;
 import com.certgen.v2.security.TenantContextService;
 import com.razorpay.Order;
 import com.razorpay.RazorpayClient;
+import jakarta.annotation.PostConstruct;
 import org.apache.commons.codec.binary.Hex;
 import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,6 +32,7 @@ public class RazorpayPaymentService {
     private final CreditPackageService creditPackageService;
     private final TenantContextService tenantContextService;
     private final JdbcTemplate jdbcTemplate;
+    private final Environment env;
 
     private final String keyId;
     private final String keySecret;
@@ -39,15 +42,42 @@ public class RazorpayPaymentService {
             CreditPackageService creditPackageService,
             TenantContextService tenantContextService,
             JdbcTemplate jdbcTemplate,
+            Environment env,
             @Value("${razorpay.key-id:rzp_test_placeholder}") String keyId,
             @Value("${razorpay.key-secret:rzp_secret_placeholder}") String keySecret,
             @Value("${razorpay.webhook-secret:rzp_webhook_secret_placeholder}") String webhookSecret) {
         this.creditPackageService = creditPackageService;
         this.tenantContextService = tenantContextService;
         this.jdbcTemplate = jdbcTemplate;
+        this.env = env;
         this.keyId = keyId;
         this.keySecret = keySecret;
         this.webhookSecret = webhookSecret;
+    }
+
+    @PostConstruct
+    public void validateConfiguration() {
+        if (isProductionEnvironment()) {
+            if (keyId == null || keyId.isBlank() || keyId.contains("placeholder") || keyId.startsWith("rzp_test_")) {
+                throw new IllegalStateException("Production environment requires valid live razorpay.key-id, but found placeholder/test key: " + keyId);
+            }
+            if (keySecret == null || keySecret.isBlank() || keySecret.contains("placeholder")) {
+                throw new IllegalStateException("Production environment requires valid live razorpay.key-secret");
+            }
+            if (webhookSecret == null || webhookSecret.isBlank() || webhookSecret.contains("placeholder")) {
+                throw new IllegalStateException("Production environment requires valid live razorpay.webhook-secret");
+            }
+        }
+    }
+
+    public boolean isProductionEnvironment() {
+        if (env == null) return false;
+        for (String profile : env.getActiveProfiles()) {
+            if ("prod".equalsIgnoreCase(profile) || "production".equalsIgnoreCase(profile)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public String getKeyId() {
@@ -82,6 +112,9 @@ public class RazorpayPaymentService {
                 throw new RuntimeException("Could not initiate payment order with gateway: " + e.getMessage(), e);
             }
         } else {
+            if (isProductionEnvironment()) {
+                throw new IllegalStateException("Simulated payment orders are forbidden in production environment");
+            }
             // Test/development order generation
             razorpayOrderId = "order_test_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
         }

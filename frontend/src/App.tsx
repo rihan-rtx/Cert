@@ -1,14 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { Award, ShieldCheck, CreditCard, LayoutTemplate, Search, ArrowLeft, UploadCloud } from 'lucide-react';
+import { Award, ShieldCheck, CreditCard, LayoutTemplate, Search, ArrowLeft, UploadCloud, Mail } from 'lucide-react';
 import { TemplateDesigner } from './components/TemplateDesigner';
 import { IssuanceDashboard } from './components/IssuanceDashboard';
 import { VerificationModal } from './components/VerificationModal';
 import { BillingDashboard } from './components/BillingDashboard';
+import { EmailDeliveryDashboard } from './components/EmailDeliveryDashboard';
 import { templateApi } from './api/templateApi';
 import { LayoutDefinition } from './types/template';
 
 export const App: React.FC = () => {
-  const [currentView, setCurrentView] = useState<'home' | 'designer' | 'billing'>('home');
+  const [currentView, setCurrentView] = useState<'home' | 'designer' | 'billing' | 'emails'>('home');
   const [certQuery, setCertQuery] = useState('');
   const [showIssuanceModal, setShowIssuanceModal] = useState(false);
   const [activeVerifyId, setActiveVerifyId] = useState<string | null>(null);
@@ -110,6 +111,15 @@ export const App: React.FC = () => {
               <span>Wallet & Billing</span>
             </button>
             <button
+              onClick={() => setCurrentView('emails')}
+              className={`text-sm font-medium transition inline-flex items-center space-x-1 ${
+                currentView === 'emails' ? 'text-indigo-600 font-semibold' : 'text-slate-600 hover:text-indigo-600'
+              }`}
+            >
+              <Mail className="w-4 h-4 mr-1 text-indigo-500" />
+              <span>Email Delivery</span>
+            </button>
+            <button
               onClick={() => setShowIssuanceModal(true)}
               className="text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 px-4 py-2 rounded-lg transition shadow-sm"
             >
@@ -123,6 +133,10 @@ export const App: React.FC = () => {
       {currentView === 'billing' ? (
         <main className="flex-1">
           <BillingDashboard />
+        </main>
+      ) : currentView === 'emails' ? (
+        <main className="flex-1">
+          <EmailDeliveryDashboard />
         </main>
       ) : (
         /* Hero & Public Verification Section */

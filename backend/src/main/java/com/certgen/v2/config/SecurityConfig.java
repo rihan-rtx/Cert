@@ -50,6 +50,7 @@ public class SecurityConfig {
                                 "/api/v1/verify/**",
                                 "/api/certificates/verify/**",
                                 "/api/webhooks/razorpay/**",
+                                "/api/webhooks/sns/**",
                                 "/uploads/templates/**",
                                 "/actuator/health",
                                 "/actuator/info"
@@ -69,6 +70,9 @@ public class SecurityConfig {
                         .requestMatchers("/api/wallets/**").hasAnyRole("ORG_ADMIN", "ISSUER")
                         .requestMatchers("/api/credit-packages/**").hasAnyRole("ORG_ADMIN", "ISSUER", "SUPER_ADMIN")
                         .requestMatchers("/api/pricing/**").hasAnyRole("ORG_ADMIN", "ISSUER", "SUPER_ADMIN")
+
+                        // Email Outbox & Delivery RBAC
+                        .requestMatchers("/api/emails/**").hasAnyRole("ORG_ADMIN", "ISSUER")
 
                         // Organization Admin RBAC
                         .requestMatchers("/api/v1/admin/**").hasRole("ORG_ADMIN")

@@ -33,14 +33,20 @@ public class BulkIngestionService {
     private final JdbcTemplate jdbcTemplate;
     private final TenantContextService tenantContextService;
     private final ObjectMapper objectMapper;
+    private final WalletService walletService;
+    private final PricingService pricingService;
 
     public BulkIngestionService(
             JdbcTemplate jdbcTemplate,
             TenantContextService tenantContextService,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            WalletService walletService,
+            PricingService pricingService) {
         this.jdbcTemplate = jdbcTemplate;
         this.tenantContextService = tenantContextService;
         this.objectMapper = objectMapper;
+        this.walletService = walletService;
+        this.pricingService = pricingService;
     }
 
     public record IngestedRow(
@@ -92,15 +98,20 @@ public class BulkIngestionService {
         UUID batchId = UUID.randomUUID();
         Instant now = Instant.now();
 
+        // Calculate and reserve required credits
+        java.math.BigDecimal creditCost = pricingService.getEffectiveCreditCost(organizationId, "STANDARD");
+        java.math.BigDecimal requiredCredits = creditCost.multiply(java.math.BigDecimal.valueOf(rows.size()));
+        walletService.reserveCredits(organizationId, requiredCredits, batchId);
+
         int initialFailed = (int) rows.stream().filter(r -> !r.valid()).count();
         String initialStatus = (initialFailed == rows.size()) ? "FAILED" : "QUEUED";
 
         // 1. Insert batch_jobs
         jdbcTemplate.update(
                 "INSERT INTO batch_jobs (id, organization_id, template_version_id, status, total_records, " +
-                        "processed_records, successful_records, failed_records, created_at) " +
-                        "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
-                batchId, organizationId, templateVersionId, initialStatus, rows.size(), initialFailed, initialFailed, Timestamp.from(now)
+                        "processed_records, successful_records, failed_records, credits_reserved, credits_charged, created_at) " +
+                        "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0.00, ?)",
+                batchId, organizationId, templateVersionId, initialStatus, rows.size(), initialFailed, initialFailed, requiredCredits, Timestamp.from(now)
         );
 
         // 2. Batch insert job_tasks

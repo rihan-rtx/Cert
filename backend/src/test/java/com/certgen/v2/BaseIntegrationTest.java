@@ -69,6 +69,7 @@ public abstract class BaseIntegrationTest {
                 "INSERT INTO organizations (id, name, slug, status, settings_json) VALUES (?, ?, ?, 'ACTIVE', '{}'::jsonb)",
                 orgId, name, slug
         );
+        initializeWallet(orgId, new BigDecimal("1000.00"), BigDecimal.ZERO);
         return orgId;
     }
 

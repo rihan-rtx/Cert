@@ -24,16 +24,19 @@ public class BatchQueueWorker {
     private final JdbcTemplate adminJdbcTemplate;
     private final CertificateIssuanceService certificateService;
     private final ObjectMapper objectMapper;
+    private final WalletService walletService;
     private final String workerId = "worker-" + UUID.randomUUID().toString().substring(0, 8);
     private final ExecutorService virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     public BatchQueueWorker(
             @Qualifier("superAdminJdbcTemplate") JdbcTemplate adminJdbcTemplate,
             CertificateIssuanceService certificateService,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            WalletService walletService) {
         this.adminJdbcTemplate = adminJdbcTemplate;
         this.certificateService = certificateService;
         this.objectMapper = objectMapper;
+        this.walletService = walletService;
     }
 
     public String getWorkerId() {
@@ -238,6 +241,36 @@ public class BatchQueueWorker {
         int updated = adminJdbcTemplate.update(checkSql, batchJobId);
         if (updated > 0) {
             log.info("Batch job {} has reached terminal completion state", batchJobId);
+            settleBatchCredits(batchJobId);
+        }
+    }
+
+    private void settleBatchCredits(UUID batchJobId) {
+        try {
+            Map<String, Object> batch = adminJdbcTemplate.queryForMap(
+                    "SELECT organization_id, total_records, successful_records, credits_reserved, credits_charged " +
+                    "FROM batch_jobs WHERE id = ?",
+                    batchJobId
+            );
+            UUID organizationId = (UUID) batch.get("organization_id");
+            int total = ((Number) batch.get("total_records")).intValue();
+            int successful = ((Number) batch.get("successful_records")).intValue();
+            java.math.BigDecimal reserved = (java.math.BigDecimal) batch.get("credits_reserved");
+            java.math.BigDecimal charged = (java.math.BigDecimal) batch.get("credits_charged");
+
+            if (reserved != null && reserved.compareTo(java.math.BigDecimal.ZERO) > 0 &&
+                    (charged == null || charged.compareTo(java.math.BigDecimal.ZERO) == 0)) {
+                java.math.BigDecimal unitCost = total > 0
+                        ? reserved.divide(java.math.BigDecimal.valueOf(total), 2, java.math.RoundingMode.HALF_UP)
+                        : java.math.BigDecimal.ONE;
+                java.math.BigDecimal creditsToCharge = unitCost.multiply(java.math.BigDecimal.valueOf(successful));
+                java.math.BigDecimal creditsToRefund = reserved.subtract(creditsToCharge);
+
+                walletService.settleBatch(organizationId, batchJobId, creditsToCharge, creditsToRefund);
+                log.info("Settled credits for batch {}: charged={}, refunded={}", batchJobId, creditsToCharge, creditsToRefund);
+            }
+        } catch (Exception e) {
+            log.error("Error settling credits for batch {}: {}", batchJobId, e.getMessage(), e);
         }
     }
 

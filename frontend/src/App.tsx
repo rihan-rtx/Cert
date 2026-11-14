@@ -3,11 +3,12 @@ import { Award, ShieldCheck, CreditCard, LayoutTemplate, Search, ArrowLeft, Uplo
 import { TemplateDesigner } from './components/TemplateDesigner';
 import { IssuanceDashboard } from './components/IssuanceDashboard';
 import { VerificationModal } from './components/VerificationModal';
+import { BillingDashboard } from './components/BillingDashboard';
 import { templateApi } from './api/templateApi';
 import { LayoutDefinition } from './types/template';
 
 export const App: React.FC = () => {
-  const [currentView, setCurrentView] = useState<'home' | 'designer'>('home');
+  const [currentView, setCurrentView] = useState<'home' | 'designer' | 'billing'>('home');
   const [certQuery, setCertQuery] = useState('');
   const [showIssuanceModal, setShowIssuanceModal] = useState(false);
   const [activeVerifyId, setActiveVerifyId] = useState<string | null>(null);
@@ -99,7 +100,15 @@ export const App: React.FC = () => {
               <UploadCloud className="w-4 h-4 mr-1 text-indigo-500" />
               <span>Bulk Issuance</span>
             </button>
-            <a href="#wallet" className="text-sm font-medium text-slate-600 hover:text-indigo-600 transition">Wallet & Billing</a>
+            <button
+              onClick={() => setCurrentView('billing')}
+              className={`text-sm font-medium transition inline-flex items-center space-x-1 ${
+                currentView === 'billing' ? 'text-indigo-600 font-semibold' : 'text-slate-600 hover:text-indigo-600'
+              }`}
+            >
+              <CreditCard className="w-4 h-4 mr-1 text-indigo-500" />
+              <span>Wallet & Billing</span>
+            </button>
             <button
               onClick={() => setShowIssuanceModal(true)}
               className="text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 px-4 py-2 rounded-lg transition shadow-sm"
@@ -110,8 +119,14 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* Hero & Public Verification Section */}
-      <main className="flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 w-full">
+      {/* Main Content Area */}
+      {currentView === 'billing' ? (
+        <main className="flex-1">
+          <BillingDashboard />
+        </main>
+      ) : (
+        /* Hero & Public Verification Section */
+        <main className="flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 w-full">
         <div className="text-center max-w-3xl mx-auto mb-12">
           <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold border border-emerald-200 mb-4">
             <ShieldCheck className="w-4 h-4" />
@@ -175,7 +190,10 @@ export const App: React.FC = () => {
             <span className="inline-block mt-4 text-xs font-semibold text-emerald-600">Issue Certificates &rarr;</span>
           </div>
 
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition">
+          <div
+            onClick={() => setCurrentView('billing')}
+            className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition cursor-pointer hover:border-indigo-300"
+          >
             <div className="w-10 h-10 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center mb-4">
               <CreditCard className="w-5 h-5" />
             </div>
@@ -183,9 +201,11 @@ export const App: React.FC = () => {
             <p className="text-sm text-slate-600">
               Transaction-isolated credit reservation, Razorpay automated top-ups, and effectively-once background task recovery.
             </p>
+            <span className="inline-block mt-4 text-xs font-semibold text-blue-600">Open Wallet & Billing &rarr;</span>
           </div>
         </div>
       </main>
+      )}
 
       {/* Issuance Modal */}
       {showIssuanceModal && (

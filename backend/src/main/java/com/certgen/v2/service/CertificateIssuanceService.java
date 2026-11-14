@@ -43,6 +43,7 @@ public class CertificateIssuanceService {
     private final String publicVerifyBaseUrl;
     private final WalletService walletService;
     private final PricingService pricingService;
+    private final EmailOutboxService emailOutboxService;
 
     public CertificateIssuanceService(
             JdbcTemplate jdbcTemplate,
@@ -53,16 +54,20 @@ public class CertificateIssuanceService {
             ObjectMapper objectMapper,
             @Value("${app.verify.base-url:https://certgen.io/verify}") String publicVerifyBaseUrl,
             WalletService walletService,
-            PricingService pricingService) {
+            PricingService pricingService,
+            EmailOutboxService emailOutboxService) {
         this.jdbcTemplate = jdbcTemplate;
         this.adminJdbcTemplate = adminJdbcTemplate;
         this.tenantContextService = tenantContextService;
         this.renderEngineService = renderEngineService;
         this.storageService = storageService;
         this.objectMapper = objectMapper;
-        this.publicVerifyBaseUrl = publicVerifyBaseUrl.endsWith("/") ? publicVerifyBaseUrl.substring(0, publicVerifyBaseUrl.length() - 1) : publicVerifyBaseUrl;
+        this.publicVerifyBaseUrl = publicVerifyBaseUrl.endsWith("/")
+                ? publicVerifyBaseUrl.substring(0, publicVerifyBaseUrl.length() - 1)
+                : publicVerifyBaseUrl;
         this.walletService = walletService;
         this.pricingService = pricingService;
+        this.emailOutboxService = emailOutboxService;
     }
 
     public static class DuplicateCertificateException extends RuntimeException {
@@ -81,8 +86,8 @@ public class CertificateIssuanceService {
             IssuanceStatus status,
             UUID certificateId,
             String certificateCode,
-            String message
-    ) {}
+            String message) {
+    }
 
     public static String generateCertificateCode() {
         return "CERT-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 4).toUpperCase();
@@ -103,13 +108,15 @@ public class CertificateIssuanceService {
     }
 
     /**
-     * Issues an individual certificate for an organization with configurable duplicate prevention.
+     * Issues an individual certificate for an organization with configurable
+     * duplicate prevention.
      */
     @Transactional(noRollbackFor = DuplicateCertificateException.class)
     public CertificateResponseDto issueSingleCertificate(UUID organizationId, SingleCertificateIssueRequest request) {
         tenantContextService.applyTenantContext(organizationId);
 
-        UUID templateVersionId = resolveTemplateVersionId(organizationId, request.getTemplateVersionId(), request.getTemplateId());
+        UUID templateVersionId = resolveTemplateVersionId(organizationId, request.getTemplateVersionId(),
+                request.getTemplateId());
 
         LocalDate issueDate = request.getIssueDate() != null ? request.getIssueDate() : LocalDate.now();
         String certCode = generateCertificateCode();
@@ -118,9 +125,11 @@ public class CertificateIssuanceService {
         String policy = request.getDuplicatePolicy() != null ? request.getDuplicatePolicy().toUpperCase() : "STRICT";
 
         if ("STRICT".equals(policy)) {
-            idempotencyHash = calculateIdempotencyHash(organizationId, request.getRecipientEmail(), request.getCourseName());
+            idempotencyHash = calculateIdempotencyHash(organizationId, request.getRecipientEmail(),
+                    request.getCourseName());
         } else if ("EVENT_BASED".equals(policy) && request.getEventId() != null && !request.getEventId().isBlank()) {
-            idempotencyHash = calculateEventIdempotencyHash(organizationId, request.getRecipientEmail(), request.getEventId());
+            idempotencyHash = calculateEventIdempotencyHash(organizationId, request.getRecipientEmail(),
+                    request.getEventId());
         }
 
         UUID newId = UUID.randomUUID();
@@ -143,7 +152,8 @@ public class CertificateIssuanceService {
 
         String insertSql = "INSERT INTO certificates " +
                 "(id, organization_id, template_version_id, batch_job_id, job_task_id, certificate_id, " +
-                "recipient_name, recipient_email, course_name, issue_date, status, custom_fields_json, idempotency_hash, created_at) " +
+                "recipient_name, recipient_email, course_name, issue_date, status, custom_fields_json, idempotency_hash, created_at) "
+                +
                 "VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, 'ACTIVE', ?::jsonb, ?, ?)";
 
         try {
@@ -161,13 +171,15 @@ public class CertificateIssuanceService {
                     issueDate,
                     customFieldsJson,
                     idempotencyHash,
-                    Timestamp.from(now)
-            );
+                    Timestamp.from(now));
 
             jdbcTemplate.execute("RELEASE SAVEPOINT cert_single_insert_sp;");
 
             // 2. Settle credit charge on successful issuance
             walletService.settleSingleCertificate(organizationId, creditCost, certCode, true);
+
+            // 3. Transactionally enqueue delivery to email outbox
+            emailOutboxService.queueEmail(organizationId, newId, request.getRecipientEmail(), null);
 
             String verifyUrl = publicVerifyBaseUrl + "?certId=" + certCode;
 
@@ -184,8 +196,7 @@ public class CertificateIssuanceService {
                     "ACTIVE",
                     verifyUrl,
                     request.getCustomFields() != null ? new HashMap<>(request.getCustomFields()) : Map.of(),
-                    now
-            );
+                    now);
 
         } catch (DataIntegrityViolationException ex) {
             jdbcTemplate.execute("ROLLBACK TO SAVEPOINT cert_single_insert_sp;");
@@ -194,7 +205,8 @@ public class CertificateIssuanceService {
             String msg = ex.getMessage() != null ? ex.getMessage() : "";
             if (msg.contains("uq_cert_configurable_idempotency") || msg.contains("23505")) {
                 throw new DuplicateCertificateException("A certificate has already been issued for recipient '" +
-                        request.getRecipientEmail() + "' under course '" + request.getCourseName() + "' (Policy: " + policy + ").");
+                        request.getRecipientEmail() + "' under course '" + request.getCourseName() + "' (Policy: "
+                        + policy + ").");
             }
             throw ex;
         } catch (Exception ex) {
@@ -214,8 +226,7 @@ public class CertificateIssuanceService {
             String recipientEmail,
             String courseName,
             LocalDate issueDate,
-            boolean strictDuplicatePrevention
-    ) {
+            boolean strictDuplicatePrevention) {
         return issueBatchCertificate(
                 organizationId,
                 templateVersionId,
@@ -228,12 +239,12 @@ public class CertificateIssuanceService {
                 issueDate,
                 strictDuplicatePrevention ? "STRICT" : "PERMISSIVE",
                 null,
-                Map.of()
-        );
+                Map.of());
     }
 
     /**
-     * Issues a certificate from a batch task execution or detects duplicates under chosen policy.
+     * Issues a certificate from a batch task execution or detects duplicates under
+     * chosen policy.
      */
     @Transactional
     public IssuanceResult issueBatchCertificate(
@@ -248,8 +259,7 @@ public class CertificateIssuanceService {
             LocalDate issueDate,
             String policy,
             String eventId,
-            Map<String, String> customFields
-    ) {
+            Map<String, String> customFields) {
         tenantContextService.applyTenantContext(organizationId);
 
         String idempotencyHash = null;
@@ -264,12 +274,14 @@ public class CertificateIssuanceService {
         if (customFields != null && !customFields.isEmpty()) {
             try {
                 customFieldsJson = objectMapper.writeValueAsString(customFields);
-            } catch (JsonProcessingException ignored) {}
+            } catch (JsonProcessingException ignored) {
+            }
         }
 
         String insertSql = "INSERT INTO certificates " +
                 "(id, organization_id, template_version_id, batch_job_id, job_task_id, certificate_id, " +
-                "recipient_name, recipient_email, course_name, issue_date, status, custom_fields_json, idempotency_hash) " +
+                "recipient_name, recipient_email, course_name, issue_date, status, custom_fields_json, idempotency_hash) "
+                +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?::jsonb, ?)";
 
         try {
@@ -288,16 +300,20 @@ public class CertificateIssuanceService {
                     courseName.trim(),
                     issueDate,
                     customFieldsJson,
-                    idempotencyHash
-            );
+                    idempotencyHash);
 
             jdbcTemplate.execute("RELEASE SAVEPOINT cert_batch_insert_sp;");
 
             if (jobTaskId != null) {
-                jdbcTemplate.update("UPDATE job_tasks SET status = 'SUCCESS', completed_at = NOW() WHERE id = ?", jobTaskId);
+                jdbcTemplate.update("UPDATE job_tasks SET status = 'SUCCESS', completed_at = NOW() WHERE id = ?",
+                        jobTaskId);
             }
 
-            return new IssuanceResult(IssuanceStatus.ISSUED, newCertId, certificateCode, "Certificate issued successfully");
+            // Transactionally enqueue delivery to email outbox
+            emailOutboxService.queueEmail(organizationId, newCertId, recipientEmail, null);
+
+            return new IssuanceResult(IssuanceStatus.ISSUED, newCertId, certificateCode,
+                    "Certificate issued successfully");
 
         } catch (DataIntegrityViolationException ex) {
             jdbcTemplate.execute("ROLLBACK TO SAVEPOINT cert_batch_insert_sp;");
@@ -307,24 +323,27 @@ public class CertificateIssuanceService {
                 if (jobTaskId != null) {
                     jdbcTemplate.update(
                             "UPDATE job_tasks SET status = 'SKIPPED_DUPLICATE', completed_at = NOW(), error_message = ? WHERE id = ?",
-                            "Skipped duplicate certificate under policy: " + policy, jobTaskId
-                    );
+                            "Skipped duplicate certificate under policy: " + policy, jobTaskId);
                 }
-                return new IssuanceResult(IssuanceStatus.SKIPPED_DUPLICATE, null, null, "Skipped duplicate certificate under policy: " + policy);
+                return new IssuanceResult(IssuanceStatus.SKIPPED_DUPLICATE, null, null,
+                        "Skipped duplicate certificate under policy: " + policy);
             }
             throw ex;
         }
     }
 
     /**
-     * Public verification endpoint (zero authentication required, safe for public query).
+     * Public verification endpoint (zero authentication required, safe for public
+     * query).
      */
     public CertificateVerificationResponseDto verifyPublicCertificate(String certificateCode) {
         if (certificateCode == null || certificateCode.isBlank()) {
-            return new CertificateVerificationResponseDto(false, null, null, null, null, null, "NOT_FOUND", "Empty certificate ID");
+            return new CertificateVerificationResponseDto(false, null, null, null, null, null, "NOT_FOUND",
+                    "Empty certificate ID");
         }
 
-        String sql = "SELECT c.certificate_id, c.recipient_name, c.course_name, c.issue_date, c.status, c.revocation_reason, o.name as org_name " +
+        String sql = "SELECT c.certificate_id, c.recipient_name, c.course_name, c.issue_date, c.status, c.revocation_reason, o.name as org_name "
+                +
                 "FROM certificates c " +
                 "JOIN organizations o ON c.organization_id = o.id " +
                 "WHERE c.certificate_id = ?";
@@ -340,10 +359,12 @@ public class CertificateIssuanceService {
                 String orgName = rs.getString("org_name");
 
                 boolean valid = "ACTIVE".equalsIgnoreCase(status);
-                return new CertificateVerificationResponseDto(valid, certId, name, course, date, orgName, status, reason);
+                return new CertificateVerificationResponseDto(valid, certId, name, course, date, orgName, status,
+                        reason);
             }, certificateCode.trim());
         } catch (EmptyResultDataAccessException e) {
-            return new CertificateVerificationResponseDto(false, certificateCode, null, null, null, null, "NOT_FOUND", "Certificate not found");
+            return new CertificateVerificationResponseDto(false, certificateCode, null, null, null, null, "NOT_FOUND",
+                    "Certificate not found");
         }
     }
 
@@ -384,15 +405,14 @@ public class CertificateIssuanceService {
             String recipientEmail,
             String status,
             int page,
-            int size
-    ) {
+            int size) {
         tenantContextService.applyTenantContext(organizationId);
 
         StringBuilder sql = new StringBuilder(
                 "SELECT id, organization_id, template_version_id, batch_job_id, certificate_id, " +
-                        "recipient_name, recipient_email, course_name, issue_date, status, custom_fields_json, created_at " +
-                        "FROM certificates WHERE organization_id = ? "
-        );
+                        "recipient_name, recipient_email, course_name, issue_date, status, custom_fields_json, created_at "
+                        +
+                        "FROM certificates WHERE organization_id = ? ");
         List<Object> params = new ArrayList<>();
         params.add(organizationId);
 
@@ -423,7 +443,8 @@ public class CertificateIssuanceService {
     public byte[] renderCertificatePdf(UUID organizationId, UUID certificateId) throws Exception {
         tenantContextService.applyTenantContext(organizationId);
 
-        String sql = "SELECT c.certificate_id, c.recipient_name, c.recipient_email, c.course_name, c.issue_date, c.custom_fields_json, " +
+        String sql = "SELECT c.certificate_id, c.recipient_name, c.recipient_email, c.course_name, c.issue_date, c.custom_fields_json, "
+                +
                 "v.background_file_url, v.background_type, v.layout_json " +
                 "FROM certificates c " +
                 "JOIN template_versions v ON c.template_version_id = v.id " +
@@ -454,9 +475,11 @@ public class CertificateIssuanceService {
 
                 if (customJson != null && !customJson.isBlank()) {
                     try {
-                        Map<String, Object> custom = objectMapper.readValue(customJson, new TypeReference<>() {});
+                        Map<String, Object> custom = objectMapper.readValue(customJson, new TypeReference<>() {
+                        });
                         custom.forEach((k, v) -> dataMap.put(k, String.valueOf(v)));
-                    } catch (Exception ignored) {}
+                    } catch (Exception ignored) {
+                    }
                 }
 
                 return renderEngineService.renderCertificate(bgBytes, bgType, layout, dataMap);
@@ -475,8 +498,7 @@ public class CertificateIssuanceService {
                 return jdbcTemplate.queryForObject(
                         "SELECT current_version_id FROM templates WHERE id = ? AND organization_id = ? AND is_archived = FALSE",
                         UUID.class,
-                        templateId, organizationId
-                );
+                        templateId, organizationId);
             } catch (EmptyResultDataAccessException e) {
                 throw new IllegalArgumentException("Template not found or has no active version: " + templateId);
             }
@@ -487,10 +509,10 @@ public class CertificateIssuanceService {
             return jdbcTemplate.queryForObject(
                     "SELECT current_version_id FROM templates WHERE organization_id = ? AND is_archived = FALSE AND current_version_id IS NOT NULL ORDER BY created_at DESC LIMIT 1",
                     UUID.class,
-                    organizationId
-            );
+                    organizationId);
         } catch (EmptyResultDataAccessException e) {
-            throw new IllegalArgumentException("No active templates found for organization. Please create a template first.");
+            throw new IllegalArgumentException(
+                    "No active templates found for organization. Please create a template first.");
         }
     }
 
@@ -513,15 +535,17 @@ public class CertificateIssuanceService {
             String customJson = rs.getString("custom_fields_json");
             if (customJson != null && !customJson.isBlank()) {
                 try {
-                    customFields = objectMapper.readValue(customJson, new TypeReference<>() {});
-                } catch (Exception ignored) {}
+                    customFields = objectMapper.readValue(customJson, new TypeReference<>() {
+                    });
+                } catch (Exception ignored) {
+                }
             }
 
             String verifyUrl = publicVerifyBaseUrl + "?certId=" + certCode;
 
             return new CertificateResponseDto(
-                    id, orgId, verId, batchId, certCode, name, email, course, date, status, verifyUrl, customFields, created
-            );
+                    id, orgId, verId, batchId, certCode, name, email, course, date, status, verifyUrl, customFields,
+                    created);
         }
     }
 }

@@ -15,4 +15,14 @@ app:
   jwt:
     secret: supersecretjwtkeythatisatleast256bitslongforhs256signatureverification1234
     expiration-ms: 3600000
+  email:
+    provider: mock
+    allow-mock: true
+    sns:
+      topic-arn: arn:aws:sns:us-east-1:123456789012:ses-events
+      enforce-signature: false
+    worker:
+      enabled: false
+    reaper:
+      enabled: false
 

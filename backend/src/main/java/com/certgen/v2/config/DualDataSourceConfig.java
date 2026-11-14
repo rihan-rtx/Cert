@@ -114,6 +114,7 @@ public class DualDataSourceConfig {
     }
 
     @Bean
+    @Primary
     public JdbcTemplate jdbcTemplate(DataSource routingDataSource) {
         return new JdbcTemplate(routingDataSource);
     }

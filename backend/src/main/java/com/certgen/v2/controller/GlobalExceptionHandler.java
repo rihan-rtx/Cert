@@ -25,6 +25,14 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
     }
 
+    @ExceptionHandler(com.certgen.v2.service.WalletService.InsufficientFundsException.class)
+    public ResponseEntity<Map<String, String>> handleInsufficientFunds(com.certgen.v2.service.WalletService.InsufficientFundsException e) {
+        log.warn("Insufficient funds for credit operation: {}", e.getMessage());
+        Map<String, String> response = new HashMap<>();
+        response.put("error", e.getMessage());
+        return ResponseEntity.status(HttpStatus.PAYMENT_REQUIRED).body(response);
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> handleIllegalArgument(IllegalArgumentException e) {
         log.warn("Illegal argument exception: {}", e.getMessage());

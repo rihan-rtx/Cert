@@ -49,6 +49,7 @@ public class SecurityConfig {
                                 "/verify/**",
                                 "/api/v1/verify/**",
                                 "/api/certificates/verify/**",
+                                "/api/webhooks/razorpay/**",
                                 "/uploads/templates/**",
                                 "/actuator/health",
                                 "/actuator/info"
@@ -63,6 +64,11 @@ public class SecurityConfig {
                         // Certificate Issuance & Batch Queue RBAC (ORG_ADMIN and ISSUER)
                         .requestMatchers("/api/certificates/**").hasAnyRole("ORG_ADMIN", "ISSUER")
                         .requestMatchers("/api/batches/**").hasAnyRole("ORG_ADMIN", "ISSUER")
+
+                        // Credit Wallet & Billing RBAC
+                        .requestMatchers("/api/wallets/**").hasAnyRole("ORG_ADMIN", "ISSUER")
+                        .requestMatchers("/api/credit-packages/**").hasAnyRole("ORG_ADMIN", "ISSUER", "SUPER_ADMIN")
+                        .requestMatchers("/api/pricing/**").hasAnyRole("ORG_ADMIN", "ISSUER", "SUPER_ADMIN")
 
                         // Organization Admin RBAC
                         .requestMatchers("/api/v1/admin/**").hasRole("ORG_ADMIN")

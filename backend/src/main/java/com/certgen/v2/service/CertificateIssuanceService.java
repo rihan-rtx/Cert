@@ -41,6 +41,8 @@ public class CertificateIssuanceService {
     private final StorageService storageService;
     private final ObjectMapper objectMapper;
     private final String publicVerifyBaseUrl;
+    private final WalletService walletService;
+    private final PricingService pricingService;
 
     public CertificateIssuanceService(
             JdbcTemplate jdbcTemplate,
@@ -49,7 +51,9 @@ public class CertificateIssuanceService {
             PdfRenderEngineService renderEngineService,
             StorageService storageService,
             ObjectMapper objectMapper,
-            @Value("${app.verify.base-url:https://certgen.io/verify}") String publicVerifyBaseUrl) {
+            @Value("${app.verify.base-url:https://certgen.io/verify}") String publicVerifyBaseUrl,
+            WalletService walletService,
+            PricingService pricingService) {
         this.jdbcTemplate = jdbcTemplate;
         this.adminJdbcTemplate = adminJdbcTemplate;
         this.tenantContextService = tenantContextService;
@@ -57,6 +61,8 @@ public class CertificateIssuanceService {
         this.storageService = storageService;
         this.objectMapper = objectMapper;
         this.publicVerifyBaseUrl = publicVerifyBaseUrl.endsWith("/") ? publicVerifyBaseUrl.substring(0, publicVerifyBaseUrl.length() - 1) : publicVerifyBaseUrl;
+        this.walletService = walletService;
+        this.pricingService = pricingService;
     }
 
     public static class DuplicateCertificateException extends RuntimeException {
@@ -99,7 +105,7 @@ public class CertificateIssuanceService {
     /**
      * Issues an individual certificate for an organization with configurable duplicate prevention.
      */
-    @Transactional
+    @Transactional(noRollbackFor = DuplicateCertificateException.class)
     public CertificateResponseDto issueSingleCertificate(UUID organizationId, SingleCertificateIssueRequest request) {
         tenantContextService.applyTenantContext(organizationId);
 
@@ -119,6 +125,12 @@ public class CertificateIssuanceService {
 
         UUID newId = UUID.randomUUID();
         Instant now = Instant.now();
+
+        // 1. Reserve credit for single certificate issuance
+        java.math.BigDecimal creditCost = pricingService != null
+                ? pricingService.getEffectiveCreditCost(organizationId, "STANDARD")
+                : java.math.BigDecimal.ONE;
+        walletService.reserveSingleCertificate(organizationId, creditCost, certCode);
 
         String customFieldsJson = "{}";
         if (request.getCustomFields() != null && !request.getCustomFields().isEmpty()) {
@@ -154,6 +166,9 @@ public class CertificateIssuanceService {
 
             jdbcTemplate.execute("RELEASE SAVEPOINT cert_single_insert_sp;");
 
+            // 2. Settle credit charge on successful issuance
+            walletService.settleSingleCertificate(organizationId, creditCost, certCode, true);
+
             String verifyUrl = publicVerifyBaseUrl + "?certId=" + certCode;
 
             return new CertificateResponseDto(
@@ -174,11 +189,16 @@ public class CertificateIssuanceService {
 
         } catch (DataIntegrityViolationException ex) {
             jdbcTemplate.execute("ROLLBACK TO SAVEPOINT cert_single_insert_sp;");
+            // 3. Release reserved credit on duplicate failure
+            walletService.settleSingleCertificate(organizationId, creditCost, certCode, false);
             String msg = ex.getMessage() != null ? ex.getMessage() : "";
             if (msg.contains("uq_cert_configurable_idempotency") || msg.contains("23505")) {
                 throw new DuplicateCertificateException("A certificate has already been issued for recipient '" +
                         request.getRecipientEmail() + "' under course '" + request.getCourseName() + "' (Policy: " + policy + ").");
             }
+            throw ex;
+        } catch (Exception ex) {
+            walletService.settleSingleCertificate(organizationId, creditCost, certCode, false);
             throw ex;
         }
     }

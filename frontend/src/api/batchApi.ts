@@ -12,6 +12,20 @@ export interface BatchJobResponse {
   createdAt: string;
 }
 
+export interface JobTaskResponse {
+  id: string;
+  batchJobId: string;
+  rowIndex: number;
+  priority: number;
+  status: string;
+  errorMessage?: string;
+  retryCount: number;
+  maxRetries: number;
+  fenceToken: number;
+  completedAt?: string;
+  createdAt: string;
+}
+
 export const batchApi = {
   uploadSpreadsheet: async (
     file: File,
@@ -65,6 +79,44 @@ export const batchApi = {
     return res.json();
   },
 
+  listTasks: async (batchId: string, page = 0, size = 50, token?: string): Promise<JobTaskResponse[]> => {
+    const res = await fetch(`/api/batches/${encodeURIComponent(batchId)}/tasks?page=${page}&size=${size}`, {
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      }
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to list tasks: HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
+  retryFailedTasks: async (batchId: string, token?: string): Promise<{ batchId: string; rearmedTasks: number }> => {
+    const res = await fetch(`/api/batches/${encodeURIComponent(batchId)}/retry-failed`, {
+      method: 'POST',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      }
+    });
+    if (!res.ok) {
+      throw new Error(`Retry failed tasks failed: HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
+  prepareZip: async (batchId: string, token?: string): Promise<BatchJobResponse> => {
+    const res = await fetch(`/api/batches/${encodeURIComponent(batchId)}/prepare-zip`, {
+      method: 'POST',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      }
+    });
+    if (!res.ok) {
+      throw new Error(`Prepare zip failed: HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
   triggerProcessNow: async (token?: string): Promise<number> => {
     const res = await fetch('/api/batches/process-now', {
       method: 'POST',
@@ -78,4 +130,3 @@ export const batchApi = {
     return res.json();
   }
 };
-

@@ -92,18 +92,21 @@ public class BulkIngestionService {
         UUID batchId = UUID.randomUUID();
         Instant now = Instant.now();
 
+        int initialFailed = (int) rows.stream().filter(r -> !r.valid()).count();
+        String initialStatus = (initialFailed == rows.size()) ? "FAILED" : "QUEUED";
+
         // 1. Insert batch_jobs
         jdbcTemplate.update(
                 "INSERT INTO batch_jobs (id, organization_id, template_version_id, status, total_records, " +
                         "processed_records, successful_records, failed_records, created_at) " +
-                        "VALUES (?, ?, ?, 'QUEUED', ?, 0, 0, 0, ?)",
-                batchId, organizationId, templateVersionId, rows.size(), Timestamp.from(now)
+                        "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                batchId, organizationId, templateVersionId, initialStatus, rows.size(), initialFailed, initialFailed, Timestamp.from(now)
         );
 
         // 2. Batch insert job_tasks
         String insertTaskSql = "INSERT INTO job_tasks (id, organization_id, batch_job_id, row_index, priority, " +
-                "row_data, status, retry_count, max_retries, fence_token, created_at) " +
-                "VALUES (?, ?, ?, ?, 0, ?::jsonb, ?, 0, 3, 0, ?)";
+                "row_data, status, error_message, retry_count, max_retries, fence_token, created_at) " +
+                "VALUES (?, ?, ?, ?, 0, ?::jsonb, ?, ?, 0, 3, 0, ?)";
 
         List<Object[]> batchArgs = new ArrayList<>();
         for (IngestedRow row : rows) {
@@ -119,6 +122,7 @@ public class BulkIngestionService {
             }
 
             String status = row.valid() ? "PENDING" : "FAILED";
+            String errorMsg = row.valid() ? null : row.validationError();
             String taskDataJson = objectMapper.writeValueAsString(taskData);
 
             batchArgs.add(new Object[]{
@@ -128,22 +132,23 @@ public class BulkIngestionService {
                     row.rowIndex(),
                     taskDataJson,
                     status,
+                    errorMsg,
                     Timestamp.from(now)
             });
         }
 
         jdbcTemplate.batchUpdate(insertTaskSql, batchArgs);
-        log.info("Ingested batch {} with {} tasks for tenant {}", batchId, rows.size(), organizationId);
+        log.info("Ingested batch {} with {} tasks ({} invalid) for tenant {}", batchId, rows.size(), initialFailed, organizationId);
 
         return new BatchJobResponseDto(
                 batchId,
                 organizationId,
                 templateVersionId,
-                "QUEUED",
+                initialStatus,
                 rows.size(),
+                initialFailed,
                 0,
-                0,
-                0,
+                initialFailed,
                 null,
                 null,
                 now

@@ -1,6 +1,7 @@
 package com.certgen.v2.controller;
 
 import com.certgen.v2.dto.BatchJobResponseDto;
+import com.certgen.v2.dto.JobTaskResponseDto;
 import com.certgen.v2.security.TenantContextHolder;
 import com.certgen.v2.service.BatchJobService;
 import com.certgen.v2.service.BatchQueueWorker;
@@ -16,7 +17,14 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -70,11 +78,47 @@ public class BatchController {
         return ResponseEntity.ok(batchJobService.getBatch(tenantId, batchId));
     }
 
+    @GetMapping("/api/batches/{id}/tasks")
+    public ResponseEntity<List<JobTaskResponseDto>> listBatchTasks(
+            @PathVariable("id") UUID batchId,
+            @RequestParam(name = "page", defaultValue = "0") int page,
+            @RequestParam(name = "size", defaultValue = "50") int size) {
+        UUID tenantId = getAuthenticatedTenantId();
+        return ResponseEntity.ok(batchJobService.listBatchTasks(tenantId, batchId, page, size));
+    }
+
+    @PostMapping("/api/batches/{id}/retry-failed")
+    public ResponseEntity<Map<String, Object>> retryFailedTasks(@PathVariable("id") UUID batchId) {
+        UUID tenantId = getAuthenticatedTenantId();
+        int rearmed = batchJobService.retryFailedTasks(tenantId, batchId);
+        return ResponseEntity.ok(Map.of("batchId", batchId, "rearmedTasks", rearmed));
+    }
+
+    @PostMapping("/api/batches/{id}/prepare-zip")
+    public ResponseEntity<BatchJobResponseDto> prepareBatchZip(@PathVariable("id") UUID batchId) throws Exception {
+        UUID tenantId = getAuthenticatedTenantId();
+        batchZipService.generateAndStoreBatchZip(tenantId, batchId);
+        return ResponseEntity.ok(batchJobService.getBatch(tenantId, batchId));
+    }
+
     @GetMapping(value = "/api/batches/{id}/zip", produces = "application/zip")
     public void downloadBatchZip(@PathVariable("id") UUID batchId, HttpServletResponse response) throws Exception {
         UUID tenantId = getAuthenticatedTenantId();
         response.setContentType("application/zip");
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"batch-" + batchId + ".zip\"");
+
+        BatchJobResponseDto batch = batchJobService.getBatch(tenantId, batchId);
+        if (batch.zipFileUrl() != null && batch.zipExpiresAt() != null && batch.zipExpiresAt().isAfter(Instant.now())) {
+            Path p = batch.zipFileUrl().startsWith("file:") ? Paths.get(URI.create(batch.zipFileUrl())) : Paths.get(batch.zipFileUrl());
+            if (Files.exists(p)) {
+                try (InputStream fis = Files.newInputStream(p)) {
+                    fis.transferTo(response.getOutputStream());
+                    return;
+                }
+            }
+        }
+
+        // On-demand streaming fallback
         batchZipService.streamBatchZip(tenantId, batchId, response.getOutputStream());
     }
 
@@ -92,4 +136,3 @@ public class BatchController {
         return tenantId;
     }
 }
-

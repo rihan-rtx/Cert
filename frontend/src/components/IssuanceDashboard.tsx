@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { UploadCloud, FileSpreadsheet, Send, CheckCircle2, AlertTriangle, Download, RefreshCw, X, ShieldCheck } from 'lucide-react';
+import { UploadCloud, FileSpreadsheet, Send, CheckCircle2, AlertTriangle, Download, RefreshCw, X, ShieldCheck, RotateCcw } from 'lucide-react';
 import { batchApi, BatchJobResponse } from '../api/batchApi';
 import { certificateApi, CertificateResponse, SingleCertificateIssueRequest } from '../api/certificateApi';
 
@@ -81,6 +81,34 @@ export const IssuanceDashboard: React.FC<IssuanceDashboardProps> = ({ onClose })
       setActiveBatch(updated);
     } catch (err: any) {
       console.error(err);
+    }
+  };
+
+  const handlePrepareZip = async () => {
+    if (!activeBatch) return;
+    try {
+      setLoading(true);
+      const updated = await batchApi.prepareZip(activeBatch.id);
+      setActiveBatch(updated);
+      setSuccessMsg('24-hour temporary ZIP archive prepared successfully!');
+    } catch (err: any) {
+      setError(err.message || 'Prepare ZIP failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRetryFailed = async () => {
+    if (!activeBatch) return;
+    try {
+      setLoading(true);
+      const res = await batchApi.retryFailedTasks(activeBatch.id);
+      setSuccessMsg(`Re-armed ${res.rearmedTasks} failed tasks with priority 20!`);
+      await pollBatchStatus();
+    } catch (err: any) {
+      setError(err.message || 'Retry failed');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -239,16 +267,43 @@ export const IssuanceDashboard: React.FC<IssuanceDashboardProps> = ({ onClose })
                     </div>
                   </div>
 
-                  {activeBatch.status === 'COMPLETED' && (
+                  {activeBatch.failedRecords > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleRetryFailed}
+                      disabled={loading}
+                      className="w-full bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs py-2 rounded-lg transition shadow-sm flex items-center justify-center space-x-1"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Retry Failed Tasks ({activeBatch.failedRecords})</span>
+                    </button>
+                  )}
+
+                  {activeBatch.zipExpiresAt && (
+                    <div className="text-[11px] text-slate-500 text-center">
+                      Pre-generated ZIP expires: <span className="font-semibold text-slate-700">{new Date(activeBatch.zipExpiresAt).toLocaleString()}</span>
+                    </div>
+                  )}
+
+                  <div className="flex gap-2">
                     <a
                       href={`/api/batches/${activeBatch.id}/zip`}
-                      className="block text-center bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs py-2 rounded-lg transition shadow-sm"
+                      className="flex-1 text-center bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs py-2 rounded-lg transition shadow-sm flex items-center justify-center space-x-1"
                       download
                     >
                       <Download className="w-4 h-4 inline mr-1" />
-                      Download Batch Certificates (.ZIP)
+                      <span>Download Streamed ZIP</span>
                     </a>
-                  )}
+                    <button
+                      type="button"
+                      onClick={handlePrepareZip}
+                      disabled={loading}
+                      className="px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs py-2 rounded-lg transition shadow-sm flex items-center justify-center"
+                      title="Pre-generate and cache 24h ZIP on server"
+                    >
+                      <span>Prepare 24h Archive</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </form>

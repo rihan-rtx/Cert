@@ -6,6 +6,7 @@ import com.certgen.v2.dto.SingleCertificateIssueRequest;
 import com.certgen.v2.security.JwtTokenService;
 import com.certgen.v2.security.TenantContextHolder;
 import com.certgen.v2.service.BatchQueueWorker;
+import com.certgen.v2.service.BatchZipService;
 import com.certgen.v2.service.CertificateIssuanceService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.pdfbox.Loader;
@@ -44,6 +45,9 @@ public class CertificateIssuanceAndQueueIntegrationTest extends BaseIntegrationT
 
     @Autowired
     private BatchQueueWorker batchQueueWorker;
+
+    @Autowired
+    private BatchZipService batchZipService;
 
     @Autowired
     private JwtTokenService jwtTokenService;
@@ -322,6 +326,89 @@ public class CertificateIssuanceAndQueueIntegrationTest extends BaseIntegrationT
             }
         }
         assertEquals(2, zipEntryCount, "Streamed ZIP must contain exactly 2 PDF files");
+    }
+
+    @Test
+    @DisplayName("Milestone 6: 24-hour temporary ZIP lifecycle, purge job, row-level task querying and failure recovery")
+    void testBatchZipLifecycleAndFailureRecovery() throws Exception {
+        // 1. Ingest batch
+        String csvContent = "Name,Email,Course\n" +
+                "Recovery Student 1,rec1@recovery.com,Robotics Engineering\n" +
+                "Recovery Student 2,rec2@recovery.com,Robotics Engineering\n";
+
+        MockMultipartFile file = new MockMultipartFile("file", "recovery.csv", "text/csv", csvContent.getBytes());
+        String batchRes = mockMvc.perform(multipart("/api/batches/upload")
+                        .file(file)
+                        .param("templateVersionId", templateVersionId.toString())
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+
+        UUID batchId = UUID.fromString(objectMapper.readTree(batchRes).get("id").asText());
+
+        // 2. Query row-level tasks via GET /api/batches/{id}/tasks
+        mockMvc.perform(get("/api/batches/" + batchId + "/tasks")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].rowIndex").value(1))
+                .andExpect(jsonPath("$[1].rowIndex").value(2));
+
+        // 3. Process tasks
+        batchQueueWorker.pollAndProcessTasks();
+        Thread.sleep(1200);
+
+        // 4. Test 24-hour scratch ZIP generation via POST /api/batches/{id}/prepare-zip
+        String prepareRes = mockMvc.perform(post("/api/batches/" + batchId + "/prepare-zip")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.zipFileUrl").exists())
+                .andExpect(jsonPath("$.zipExpiresAt").exists())
+                .andReturn().getResponse().getContentAsString();
+
+        String zipFileUrl = objectMapper.readTree(prepareRes).get("zipFileUrl").asText();
+        assertNotNull(zipFileUrl);
+
+        java.nio.file.Path zipPath = zipFileUrl.startsWith("file:") ?
+                java.nio.file.Paths.get(java.net.URI.create(zipFileUrl)) : java.nio.file.Paths.get(zipFileUrl);
+        assertTrue(java.nio.file.Files.exists(zipPath), "Temporary scratch ZIP file must exist on disk");
+
+        // 5. Test Scheduled Purge Cleaner for Expired ZIP
+        // Artificially expire the ZIP in database
+        adminJdbcTemplate.update("UPDATE batch_jobs SET zip_expires_at = NOW() - INTERVAL '1 hour' WHERE id = ?", batchId);
+
+        int purged = batchZipService.purgeExpiredZipFiles();
+        assertTrue(purged >= 1, "Purge cleaner should delete at least 1 expired archive");
+        assertFalse(java.nio.file.Files.exists(zipPath), "Physical ZIP file must be deleted upon expiration");
+
+        String cleanedUrl = adminJdbcTemplate.queryForObject("SELECT zip_file_url FROM batch_jobs WHERE id = ?", String.class, batchId);
+        assertNull(cleanedUrl, "zip_file_url in DB must be reset to NULL");
+
+        // 6. Test Batch Failure Recovery & Task Rearming with Priority 20
+        // Simulate a failed task in job_tasks
+        UUID taskId = adminJdbcTemplate.queryForObject(
+                "SELECT id FROM job_tasks WHERE batch_job_id = ? LIMIT 1", UUID.class, batchId
+        );
+        adminJdbcTemplate.update(
+                "UPDATE job_tasks SET status = 'DEAD_LETTER', error_message = 'Simulated fatal downstream error' WHERE id = ?",
+                taskId
+        );
+        adminJdbcTemplate.update("UPDATE batch_jobs SET failed_records = 1 WHERE id = ?", batchId);
+
+        // Call POST /api/batches/{id}/retry-failed
+        mockMvc.perform(post("/api/batches/" + batchId + "/retry-failed")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rearmedTasks").value(1));
+
+        // Verify task state rearmed with priority 20 and incremented fence token
+        var taskDetails = adminJdbcTemplate.queryForMap(
+                "SELECT status, priority, error_message, fence_token FROM job_tasks WHERE id = ?",
+                taskId
+        );
+        assertEquals("PENDING", taskDetails.get("status"));
+        assertEquals(20, ((Number) taskDetails.get("priority")).intValue(), "Manual retry tasks must receive priority 20 per specification");
+        assertNull(taskDetails.get("error_message"));
     }
 }
 

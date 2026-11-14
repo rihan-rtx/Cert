@@ -52,6 +52,9 @@ public class RazorpayAndBillingIntegrationTest extends BaseIntegrationTest {
     private RazorpayPaymentService razorpayPaymentService;
 
     @Autowired
+    private PaymentWebhookService paymentWebhookService;
+
+    @Autowired
     private CertificateIssuanceService certificateService;
 
     @Autowired
@@ -613,5 +616,369 @@ public class RazorpayAndBillingIntegrationTest extends BaseIntegrationTest {
 
         assertThrows(IllegalStateException.class, prodService::validateConfiguration,
                 "Must throw IllegalStateException if running in prod profile with placeholder key");
+    }
+
+    @Test
+    @DisplayName("Transaction atomicity: failure after webhook insert rolls back entire transaction")
+    void testFailureAfterWebhookInsertRollsBackEntireTransaction() {
+        UUID orgId = createTestOrganization("Rollback Org 1", "rb-org-1-" + UUID.randomUUID());
+        initializeWallet(orgId, new BigDecimal("100.00"), BigDecimal.ZERO);
+        var pkg = creditPackageService.createPackage("Rollback Pack 1", new BigDecimal("500.00"), new BigDecimal("499.00"), true);
+        var order = razorpayPaymentService.createPaymentOrder(orgId, pkg.id());
+
+        String webhookId = "wh_fail_insert_" + UUID.randomUUID();
+        String paymentId = "pay_fail_insert_" + UUID.randomUUID();
+
+        paymentWebhookService.setTestHook(checkpoint -> {
+            if ("AFTER_WEBHOOK_INSERT".equals(checkpoint)) {
+                throw new RuntimeException("Simulated failure after webhook insert");
+            }
+        });
+
+        try {
+            assertThrows(RuntimeException.class, () ->
+                    paymentWebhookService.processPaymentWebhook(
+                            webhookId, "payment.captured", order.razorpayOrderId(), paymentId, "captured", new BigDecimal("499.00"), "INR"
+                    )
+            );
+
+            // Verify total rollback
+            Integer whCount = adminJdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM processed_webhooks WHERE webhook_id = ?",
+                    Integer.class, webhookId
+            );
+            assertEquals(0, whCount, "processed_webhooks must roll back");
+
+            String orderStatus = adminJdbcTemplate.queryForObject(
+                    "SELECT status FROM payment_orders WHERE id = ?",
+                    String.class, order.id()
+            );
+            assertEquals("PENDING", orderStatus, "Order must remain PENDING");
+
+            BigDecimal balance = adminJdbcTemplate.queryForObject(
+                    "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                    BigDecimal.class, orgId
+            );
+            assertEquals(new BigDecimal("100.00"), balance, "Wallet balance must be unchanged");
+        } finally {
+            paymentWebhookService.setTestHook(null);
+        }
+
+        // Retry without hook -> succeeds cleanly
+        var result = paymentWebhookService.processPaymentWebhook(
+                webhookId, "payment.captured", order.razorpayOrderId(), paymentId, "captured", new BigDecimal("499.00"), "INR"
+        );
+        assertEquals(PaymentWebhookService.WebhookProcessingResult.PROCESSED_SUCCESS, result);
+
+        BigDecimal balanceAfterRetry = adminJdbcTemplate.queryForObject(
+                "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class, orgId
+        );
+        assertEquals(new BigDecimal("600.00"), balanceAfterRetry, "Wallet must be credited on retry");
+    }
+
+    @Test
+    @DisplayName("Transaction atomicity: failure after order claim rolls back entire transaction")
+    void testFailureAfterOrderClaimRollsBackEntireTransaction() {
+        UUID orgId = createTestOrganization("Rollback Org 2", "rb-org-2-" + UUID.randomUUID());
+        initializeWallet(orgId, new BigDecimal("50.00"), BigDecimal.ZERO);
+        var pkg = creditPackageService.createPackage("Rollback Pack 2", new BigDecimal("250.00"), new BigDecimal("249.00"), true);
+        var order = razorpayPaymentService.createPaymentOrder(orgId, pkg.id());
+
+        String webhookId = "wh_fail_claim_" + UUID.randomUUID();
+        String paymentId = "pay_fail_claim_" + UUID.randomUUID();
+
+        paymentWebhookService.setTestHook(checkpoint -> {
+            if ("AFTER_ORDER_CLAIM".equals(checkpoint)) {
+                throw new RuntimeException("Simulated crash after order claim");
+            }
+        });
+
+        try {
+            assertThrows(RuntimeException.class, () ->
+                    paymentWebhookService.processPaymentWebhook(
+                            webhookId, "payment.captured", order.razorpayOrderId(), paymentId, "captured", new BigDecimal("249.00"), "INR"
+                    )
+            );
+
+            // Verify order claim rolled back to PENDING and razorpay_payment_id is NULL
+            String orderStatus = adminJdbcTemplate.queryForObject(
+                    "SELECT status FROM payment_orders WHERE id = ?",
+                    String.class, order.id()
+            );
+            String linkedPaymentId = adminJdbcTemplate.queryForObject(
+                    "SELECT razorpay_payment_id FROM payment_orders WHERE id = ?",
+                    String.class, order.id()
+            );
+            assertEquals("PENDING", orderStatus);
+            assertNull(linkedPaymentId);
+
+            Integer whCount = adminJdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM processed_webhooks WHERE webhook_id = ?",
+                    Integer.class, webhookId
+            );
+            assertEquals(0, whCount);
+
+            BigDecimal balance = adminJdbcTemplate.queryForObject(
+                    "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                    BigDecimal.class, orgId
+            );
+            assertEquals(new BigDecimal("50.00"), balance);
+        } finally {
+            paymentWebhookService.setTestHook(null);
+        }
+
+        // Retry succeeds cleanly
+        var result = paymentWebhookService.processPaymentWebhook(
+                webhookId, "payment.captured", order.razorpayOrderId(), paymentId, "captured", new BigDecimal("249.00"), "INR"
+        );
+        assertEquals(PaymentWebhookService.WebhookProcessingResult.PROCESSED_SUCCESS, result);
+        BigDecimal finalBalance = adminJdbcTemplate.queryForObject(
+                "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class, orgId
+        );
+        assertEquals(new BigDecimal("300.00"), finalBalance);
+    }
+
+    @Test
+    @DisplayName("Transaction atomicity: failure after wallet update rolls back wallet balance and order claim")
+    void testFailureAfterWalletUpdateRollsBackEntireTransaction() {
+        UUID orgId = createTestOrganization("Rollback Org 3", "rb-org-3-" + UUID.randomUUID());
+        initializeWallet(orgId, new BigDecimal("75.00"), BigDecimal.ZERO);
+        var pkg = creditPackageService.createPackage("Rollback Pack 3", new BigDecimal("100.00"), new BigDecimal("99.00"), true);
+        var order = razorpayPaymentService.createPaymentOrder(orgId, pkg.id());
+
+        String webhookId = "wh_fail_wallet_" + UUID.randomUUID();
+        String paymentId = "pay_fail_wallet_" + UUID.randomUUID();
+
+        paymentWebhookService.setTestHook(checkpoint -> {
+            if ("AFTER_WALLET_UPDATE".equals(checkpoint)) {
+                throw new RuntimeException("Simulated crash right after wallet top-up before ledger");
+            }
+        });
+
+        try {
+            assertThrows(RuntimeException.class, () ->
+                    paymentWebhookService.processPaymentWebhook(
+                            webhookId, "payment.captured", order.razorpayOrderId(), paymentId, "captured", new BigDecimal("99.00"), "INR"
+                    )
+            );
+
+            // Balance must NOT have been updated
+            BigDecimal balance = adminJdbcTemplate.queryForObject(
+                    "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                    BigDecimal.class, orgId
+            );
+            assertEquals(new BigDecimal("75.00"), balance, "Wallet top-up must roll back completely");
+
+            String orderStatus = adminJdbcTemplate.queryForObject(
+                    "SELECT status FROM payment_orders WHERE id = ?",
+                    String.class, order.id()
+            );
+            assertEquals("PENDING", orderStatus, "Order status must roll back to PENDING");
+
+            Integer txnCount = adminJdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM wallet_transactions WHERE organization_id = ? AND reference_id = ?",
+                    Integer.class, orgId, paymentId
+            );
+            assertEquals(0, txnCount, "No partial ledger entry may exist");
+        } finally {
+            paymentWebhookService.setTestHook(null);
+        }
+
+        // Retry succeeds
+        var result = paymentWebhookService.processPaymentWebhook(
+                webhookId, "payment.captured", order.razorpayOrderId(), paymentId, "captured", new BigDecimal("99.00"), "INR"
+        );
+        assertEquals(PaymentWebhookService.WebhookProcessingResult.PROCESSED_SUCCESS, result);
+        BigDecimal finalBalance = adminJdbcTemplate.queryForObject(
+                "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class, orgId
+        );
+        assertEquals(new BigDecimal("175.00"), finalBalance);
+    }
+
+    @Test
+    @DisplayName("Concurrency: two concurrent webhooks with DIFFERENT webhook IDs for the same payment serialize safely")
+    void testConcurrentDifferentWebhooksForSamePaymentOrderSerializedSafely() throws Exception {
+        UUID orgId = createTestOrganization("Concurrent Diff WH Org", "diff-wh-" + UUID.randomUUID());
+        initializeWallet(orgId, new BigDecimal("20.00"), BigDecimal.ZERO);
+        var pkg = creditPackageService.createPackage("Diff WH Pack", new BigDecimal("1000.00"), new BigDecimal("999.00"), true);
+        var order = razorpayPaymentService.createPaymentOrder(orgId, pkg.id());
+
+        String paymentId = "pay_diff_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        String eventId1 = "evt_diff_1_" + UUID.randomUUID();
+        String eventId2 = "evt_diff_2_" + UUID.randomUUID();
+
+        String payload1 = String.format("""
+                {
+                  "event": "payment.captured",
+                  "event_id": "%s",
+                  "payload": {
+                    "payment": {
+                      "entity": {
+                        "id": "%s",
+                        "order_id": "%s",
+                        "status": "captured",
+                        "amount": 99900,
+                        "currency": "INR"
+                      }
+                    }
+                  }
+                }
+                """, eventId1, paymentId, order.razorpayOrderId());
+
+        String payload2 = String.format("""
+                {
+                  "event": "payment.captured",
+                  "event_id": "%s",
+                  "payload": {
+                    "payment": {
+                      "entity": {
+                        "id": "%s",
+                        "order_id": "%s",
+                        "status": "captured",
+                        "amount": 99900,
+                        "currency": "INR"
+                      }
+                    }
+                  }
+                }
+                """, eventId2, paymentId, order.razorpayOrderId());
+
+        byte[] bytes1 = payload1.getBytes(StandardCharsets.UTF_8);
+        byte[] bytes2 = payload2.getBytes(StandardCharsets.UTF_8);
+        String sig1 = calculateWebhookSignature(bytes1);
+        String sig2 = calculateWebhookSignature(bytes2);
+
+        int threads = 2;
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+        CountDownLatch startGate = new CountDownLatch(1);
+        CountDownLatch endGate = new CountDownLatch(threads);
+        AtomicInteger okCount = new AtomicInteger(0);
+
+        executor.submit(() -> {
+            try {
+                startGate.await();
+                mockMvc.perform(post("/api/webhooks/razorpay")
+                                .header("X-Razorpay-Signature", sig1)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(bytes1))
+                        .andExpect(status().isOk());
+                okCount.incrementAndGet();
+            } catch (Exception e) {
+                e.printStackTrace();
+            } finally {
+                endGate.countDown();
+            }
+        });
+
+        executor.submit(() -> {
+            try {
+                startGate.await();
+                mockMvc.perform(post("/api/webhooks/razorpay")
+                                .header("X-Razorpay-Signature", sig2)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(bytes2))
+                        .andExpect(status().isOk());
+                okCount.incrementAndGet();
+            } catch (Exception e) {
+                e.printStackTrace();
+            } finally {
+                endGate.countDown();
+            }
+        });
+
+        startGate.countDown();
+        assertTrue(endGate.await(10, TimeUnit.SECONDS));
+        executor.shutdown();
+
+        assertEquals(2, okCount.get(), "Both webhooks must return 200 OK");
+
+        // Wallet credited strictly ONCE: 20 + 1000 = 1020.00
+        BigDecimal balance = adminJdbcTemplate.queryForObject(
+                "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class, orgId
+        );
+        assertEquals(new BigDecimal("1020.00"), balance, "Wallet must be credited exactly once across different webhook deliveries");
+
+        // Exactly one ledger TOP_UP record
+        Integer topUpCount = adminJdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM wallet_transactions WHERE organization_id = ? AND type = 'TOP_UP' AND reference_id = ?",
+                Integer.class, orgId, paymentId
+        );
+        assertEquals(1, topUpCount, "Ledger must have exactly 1 record for this payment");
+    }
+
+    @Test
+    @DisplayName("Batch settlement: failure during batch settlement rolls back wallet balance changes")
+    void testBatchSettlementRollbackOnFailure() {
+        UUID orgId = createTestOrganization("Batch Rollback Org", "batch-rb-" + UUID.randomUUID());
+        initializeWallet(orgId, new BigDecimal("400.00"), BigDecimal.ZERO);
+
+        UUID templateId = UUID.randomUUID();
+        adminJdbcTemplate.update("INSERT INTO templates (id, organization_id, name) VALUES (?, ?, 'Batch Tpl 2')", templateId, orgId);
+        UUID versionId = UUID.randomUUID();
+        adminJdbcTemplate.update(
+                "INSERT INTO template_versions (id, organization_id, template_id, version_number, background_file_url, background_type, page_width, page_height, orientation, layout_json) " +
+                "VALUES (?, ?, ?, 1, 'https://example.com/bg.pdf', 'PDF', 842, 595, 'LANDSCAPE', '{\"elements\":[]}'::jsonb)",
+                versionId, orgId, templateId
+        );
+
+        UUID batchId = UUID.randomUUID();
+        adminJdbcTemplate.update(
+                "INSERT INTO batch_jobs (id, organization_id, template_version_id, status, total_records, processed_records, successful_records, failed_records, credits_reserved, credits_charged) " +
+                "VALUES (?, ?, ?, 'PROCESSING', 100, 100, 80, 20, 100.00, 0.00)",
+                batchId, orgId, versionId
+        );
+
+        walletService.reserveCredits(orgId, new BigDecimal("100.00"), batchId);
+
+        // Inject simulated failure during settleBatch
+        walletService.setTestHook(checkpoint -> {
+            if ("AFTER_WALLET_UPDATE_BEFORE_LEDGER".equals(checkpoint)) {
+                throw new RuntimeException("Simulated crash during batch settlement");
+            }
+        });
+
+        try {
+            assertThrows(RuntimeException.class, () ->
+                    walletService.settleBatch(orgId, batchId, new BigDecimal("80.00"), new BigDecimal("20.00"))
+            );
+
+            // Verify wallet balances rolled back
+            BigDecimal available = adminJdbcTemplate.queryForObject(
+                    "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                    BigDecimal.class, orgId
+            );
+            BigDecimal reserved = adminJdbcTemplate.queryForObject(
+                    "SELECT reserved_balance FROM wallets WHERE organization_id = ?",
+                    BigDecimal.class, orgId
+            );
+            assertEquals(new BigDecimal("300.00"), available, "Available balance must roll back to reserved state");
+            assertEquals(new BigDecimal("100.00"), reserved, "Reserved balance must remain 100.00");
+
+            BigDecimal charged = adminJdbcTemplate.queryForObject(
+                    "SELECT credits_charged FROM batch_jobs WHERE id = ?",
+                    BigDecimal.class, batchId
+            );
+            assertEquals(new BigDecimal("0.00"), charged);
+        } finally {
+            walletService.setTestHook(null);
+        }
+
+        // Retry settlement without fault -> succeeds
+        walletService.settleBatch(orgId, batchId, new BigDecimal("80.00"), new BigDecimal("20.00"));
+
+        BigDecimal finalAvail = adminJdbcTemplate.queryForObject(
+                "SELECT available_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class, orgId
+        );
+        BigDecimal finalRes = adminJdbcTemplate.queryForObject(
+                "SELECT reserved_balance FROM wallets WHERE organization_id = ?",
+                BigDecimal.class, orgId
+        );
+        assertEquals(new BigDecimal("320.00"), finalAvail, "300 + 20 refund = 320.00");
+        assertEquals(new BigDecimal("0.00"), finalRes);
     }
 }

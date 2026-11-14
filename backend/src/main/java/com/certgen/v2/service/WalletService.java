@@ -25,10 +25,15 @@ public class WalletService {
 
     private final JdbcTemplate jdbcTemplate;
     private final TenantContextService tenantContextService;
+    private java.util.function.Consumer<String> testHook;
 
     public WalletService(JdbcTemplate jdbcTemplate, TenantContextService tenantContextService) {
         this.jdbcTemplate = jdbcTemplate;
         this.tenantContextService = tenantContextService;
+    }
+
+    public void setTestHook(java.util.function.Consumer<String> testHook) {
+        this.testHook = testHook;
     }
 
     public static class InsufficientFundsException extends RuntimeException {
@@ -149,6 +154,10 @@ public class WalletService {
 
         String updateSql = "UPDATE wallets SET available_balance = ?, reserved_balance = ?, updated_at = NOW() WHERE id = ?";
         jdbcTemplate.update(updateSql, newAvailable, newReserved, walletId);
+
+        if (testHook != null) {
+            testHook.accept("AFTER_WALLET_UPDATE_BEFORE_LEDGER");
+        }
 
         // Record charge entry if > 0
         if (creditsToCharge.compareTo(BigDecimal.ZERO) > 0) {

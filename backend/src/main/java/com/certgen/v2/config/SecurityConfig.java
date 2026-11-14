@@ -48,6 +48,7 @@ public class SecurityConfig {
                                 "/api/v1/auth/**",
                                 "/verify/**",
                                 "/api/v1/verify/**",
+                                "/api/certificates/verify/**",
                                 "/uploads/templates/**",
                                 "/actuator/health",
                                 "/actuator/info"
@@ -58,6 +59,10 @@ public class SecurityConfig {
 
                         // Template Management RBAC (ORG_ADMIN and ISSUER)
                         .requestMatchers("/api/templates/**").hasAnyRole("ORG_ADMIN", "ISSUER")
+
+                        // Certificate Issuance & Batch Queue RBAC (ORG_ADMIN and ISSUER)
+                        .requestMatchers("/api/certificates/**").hasAnyRole("ORG_ADMIN", "ISSUER")
+                        .requestMatchers("/api/batches/**").hasAnyRole("ORG_ADMIN", "ISSUER")
 
                         // Organization Admin RBAC
                         .requestMatchers("/api/v1/admin/**").hasRole("ORG_ADMIN")

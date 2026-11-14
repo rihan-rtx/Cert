@@ -23,7 +23,6 @@ public class TenantContextService {
 
     /**
      * Applies the HMAC-signed tenant context into PostgreSQL session using SET LOCAL.
-     * Must be called within an active transaction.
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void applyTenantContext(UUID tenantId) {

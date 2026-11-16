@@ -74,9 +74,16 @@ public class PdfRenderEngineService {
             document.addPage(targetPage);
 
             // Draw image background
-            PDImageXObject bgImage = PDImageXObject.createFromByteArray(document, templateBytes, "template-bg");
-            try (PDPageContentStream bgStream = new PDPageContentStream(document, targetPage)) {
-                bgStream.drawImage(bgImage, 0, 0, pageWidth, pageHeight);
+            try {
+                String bgName = (templateBytes.length > 2 && templateBytes[0] == (byte) 0xFF && templateBytes[1] == (byte) 0xD8)
+                        ? "template-bg.jpg"
+                        : "template-bg.png";
+                PDImageXObject bgImage = PDImageXObject.createFromByteArray(document, templateBytes, bgName);
+                try (PDPageContentStream bgStream = new PDPageContentStream(document, targetPage)) {
+                    bgStream.drawImage(bgImage, 0, 0, pageWidth, pageHeight);
+                }
+            } catch (Exception e) {
+                log.warn("Could not draw image background: {}", e.getMessage());
             }
         }
 
@@ -156,18 +163,51 @@ public class PdfRenderEngineService {
 
         PDFont font = selectFont(element.getFontFamily(), element.getFontStyle());
         float fontSize = element.getFontSize() > 0 ? element.getFontSize() : 18.0f;
-        Color color = parseColor(element.getColor());
+        Color color = parseColor(element);
+
+        float x = element.getX();
+        float y = element.getY();
+        String alignment = element.getAlignment();
+
+        if (x == 0.0f && y == 0.0f) {
+            alignment = "CENTER";
+            x = 421.0f;
+            String key = element.getKey() != null ? element.getKey().toLowerCase() : "";
+            switch (key) {
+                case "title":
+                    y = 490.0f;
+                    break;
+                case "subtitle":
+                    y = 430.0f;
+                    break;
+                case "recipient_name":
+                    y = 350.0f;
+                    break;
+                case "course_name":
+                    y = 270.0f;
+                    break;
+                case "issue_date":
+                    y = 180.0f;
+                    break;
+                case "certificate_id":
+                    y = 150.0f;
+                    break;
+                default:
+                    y = 300.0f;
+                    break;
+            }
+        }
 
         CoordinateTransformationService.TextPosition pos = CoordinateTransformationService.calculateTextPosition(
                 page,
-                element.getX(),
-                element.getY(),
+                x,
+                y,
                 elemWidthPt,
                 elemHeightPt,
                 font,
                 fontSize,
                 rawText,
-                element.getAlignment()
+                alignment
         );
 
         contentStream.saveGraphicsState();
@@ -275,6 +315,9 @@ public class PdfRenderEngineService {
         if (key != null && data != null && data.containsKey(key)) {
             return data.get(key);
         }
+        if (("watermark".equalsIgnoreCase(key) || "watermark".equalsIgnoreCase(element.getType())) && data != null && data.containsKey("certificate_id")) {
+            return "Certificate ID: " + data.get("certificate_id");
+        }
         // Support {{key}} interpolation in label or defaultValue
         String text = element.getDefaultValue() != null ? element.getDefaultValue() : element.getSampleValue();
         if (text == null && element.getLabel() != null) {
@@ -286,6 +329,16 @@ public class PdfRenderEngineService {
             }
         }
         return text;
+    }
+
+    private Color parseColor(LayoutElementDto element) {
+        String hexColor = element.getColor();
+        if ("watermark".equalsIgnoreCase(element.getType()) || "watermark".equalsIgnoreCase(element.getKey())) {
+            if (hexColor == null || hexColor.isBlank() || "#000000".equals(hexColor)) {
+                return new Color(176, 176, 176); // v1 watermark color (BaseColor(176, 176, 176))
+            }
+        }
+        return parseColor(hexColor);
     }
 
     private PDFont selectFont(String fontFamily, String fontStyle) {

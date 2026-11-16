@@ -1,10 +1,12 @@
 package com.certgen.v2.security;
 
+import com.certgen.v2.service.PlatformAdminAuthService;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -20,9 +22,11 @@ import java.util.UUID;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtTokenService jwtTokenService;
+    private final PlatformAdminAuthService platformAdminAuthService;
 
-    public JwtAuthenticationFilter(JwtTokenService jwtTokenService) {
+    public JwtAuthenticationFilter(JwtTokenService jwtTokenService, @Lazy PlatformAdminAuthService platformAdminAuthService) {
         this.jwtTokenService = jwtTokenService;
+        this.platformAdminAuthService = platformAdminAuthService;
     }
 
     @Override
@@ -39,16 +43,42 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String userId = claims.getSubject();
                 String role = claims.get("role", String.class);
                 String orgIdStr = claims.get("organizationId", String.class);
+                Boolean mfaVerified = claims.get("mfa_verified", Boolean.class);
+                Integer tokenVersion = claims.get("token_version", Integer.class);
 
                 if (role != null) {
-                    SimpleGrantedAuthority authority = new SimpleGrantedAuthority("ROLE_" + role);
-                    UsernamePasswordAuthenticationToken authentication =
-                            new UsernamePasswordAuthenticationToken(userId, null, Collections.singletonList(authority));
-                    SecurityContextHolder.getContext().setAuthentication(authentication);
+                    if ("SUPER_ADMIN".equalsIgnoreCase(role) || "PRE_AUTH_SUPER_ADMIN".equalsIgnoreCase(role)) {
+                        // Validate token version against database
+                        UUID adminId = UUID.fromString(userId);
+                        Integer activeVersion = platformAdminAuthService.getActiveTokenVersion(adminId);
+                        if (activeVersion == null || activeVersion == -1 || tokenVersion == null || !tokenVersion.equals(activeVersion)) {
+                            SecurityContextHolder.clearContext();
+                            TenantContextHolder.clear();
+                            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                            response.setContentType("application/json");
+                            response.getWriter().write("{\"error\":\"Token revoked or version expired\"}");
+                            return;
+                        }
 
-                    if ("SUPER_ADMIN".equalsIgnoreCase(role)) {
-                        TenantContextHolder.setSuperAdmin(true);
+                        if (Boolean.TRUE.equals(mfaVerified)) {
+                            SimpleGrantedAuthority authority = new SimpleGrantedAuthority("ROLE_SUPER_ADMIN");
+                            UsernamePasswordAuthenticationToken authentication =
+                                    new UsernamePasswordAuthenticationToken(userId, null, Collections.singletonList(authority));
+                            SecurityContextHolder.getContext().setAuthentication(authentication);
+                            TenantContextHolder.setSuperAdmin(true);
+                        } else {
+                            // Pre-auth super-admin token (unverified MFA)
+                            SimpleGrantedAuthority authority = new SimpleGrantedAuthority("ROLE_PRE_AUTH_SUPER_ADMIN");
+                            UsernamePasswordAuthenticationToken authentication =
+                                    new UsernamePasswordAuthenticationToken(userId, null, Collections.singletonList(authority));
+                            SecurityContextHolder.getContext().setAuthentication(authentication);
+                            TenantContextHolder.setSuperAdmin(false);
+                        }
                     } else if (orgIdStr != null) {
+                        SimpleGrantedAuthority authority = new SimpleGrantedAuthority("ROLE_" + role);
+                        UsernamePasswordAuthenticationToken authentication =
+                                    new UsernamePasswordAuthenticationToken(userId, null, Collections.singletonList(authority));
+                        SecurityContextHolder.getContext().setAuthentication(authentication);
                         TenantContextHolder.setTenantId(UUID.fromString(orgIdStr));
                         TenantContextHolder.setSuperAdmin(false);
                     }
@@ -78,4 +108,3 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         return null;
     }
 }
-

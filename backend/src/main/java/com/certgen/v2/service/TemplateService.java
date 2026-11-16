@@ -28,20 +28,26 @@ public class TemplateService {
     private final TenantContextService tenantContextService;
     private final TemplateValidationService validationService;
     private final ObjectMapper objectMapper;
+    private final OrganizationLifecycleService organizationLifecycleService;
 
     public TemplateService(
             JdbcTemplate jdbcTemplate,
             TenantContextService tenantContextService,
             TemplateValidationService validationService,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            OrganizationLifecycleService organizationLifecycleService) {
         this.jdbcTemplate = jdbcTemplate;
         this.tenantContextService = tenantContextService;
         this.validationService = validationService;
         this.objectMapper = objectMapper;
+        this.organizationLifecycleService = organizationLifecycleService;
     }
 
     @Transactional
     public TemplateResponseDto createTemplate(UUID organizationId, CreateTemplateRequest request) {
+        if (organizationLifecycleService != null) {
+            organizationLifecycleService.validateOrganizationActive(organizationId);
+        }
         tenantContextService.applyTenantContext(organizationId);
 
         TemplateValidationService.ValidationResult valResult = validationService.validateLayout(request.getLayout());
@@ -117,6 +123,9 @@ public class TemplateService {
 
     @Transactional
     public TemplateVersionResponseDto createTemplateVersion(UUID organizationId, UUID templateId, CreateTemplateVersionRequest request) {
+        if (organizationLifecycleService != null) {
+            organizationLifecycleService.validateOrganizationActive(organizationId);
+        }
         tenantContextService.applyTenantContext(organizationId);
 
         TemplateValidationService.ValidationResult valResult = validationService.validateLayout(request.getLayout());

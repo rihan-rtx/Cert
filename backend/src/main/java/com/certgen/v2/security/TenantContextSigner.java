@@ -19,7 +19,7 @@ public class TenantContextSigner {
     private final String hmacSecretHex;
 
     public TenantContextSigner(
-            @Value("${app.tenant-hmac-secret:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}") String hmacSecretHex) {
+            @Value("${app.tenant-hmac-secret:}") String hmacSecretHex) {
         this.hmacSecretHex = hmacSecretHex;
     }
 

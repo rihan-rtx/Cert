@@ -48,24 +48,27 @@ public class CoordinateTransformationService {
         float targetX;
         float targetY;
 
+        float xPt = (xPct <= 1.0f && xPct >= 0.0f) ? (xPct * width) : xPct;
+        float yPt = (yPct <= 1.0f && yPct >= 0.0f) ? (height - (yPct * height) - elementHeightPt) : yPct;
+
         switch (rotation) {
             case 90:
                 // Visually: width is height, height is width
-                targetX = xMin + (yPct * height);
-                targetY = yMin + (xPct * width);
+                targetX = xMin + ((yPct <= 1.0f && yPct >= 0.0f) ? (yPct * height) : yPt);
+                targetY = yMin + ((xPct <= 1.0f && xPct >= 0.0f) ? (xPct * width) : xPt);
                 break;
             case 180:
-                targetX = xMin + width - (xPct * width) - elementWidthPt;
-                targetY = yMin + (yPct * height);
+                targetX = xMin + width - ((xPct <= 1.0f && xPct >= 0.0f) ? (xPct * width) : xPt) - elementWidthPt;
+                targetY = yMin + ((yPct <= 1.0f && yPct >= 0.0f) ? (yPct * height) : yPt);
                 break;
             case 270:
-                targetX = xMin + width - (yPct * height) - elementHeightPt;
-                targetY = yMin + height - (xPct * width) - elementWidthPt;
+                targetX = xMin + width - ((yPct <= 1.0f && yPct >= 0.0f) ? (yPct * height) : yPt) - elementHeightPt;
+                targetY = yMin + height - ((xPct <= 1.0f && xPct >= 0.0f) ? (xPct * width) : xPt) - elementWidthPt;
                 break;
             case 0:
             default:
-                targetX = xMin + (xPct * width);
-                targetY = yMin + height - (yPct * height) - elementHeightPt;
+                targetX = xMin + xPt;
+                targetY = yMin + yPt;
                 break;
         }
 
@@ -122,11 +125,23 @@ public class CoordinateTransformationService {
                 break;
             case 0:
             default:
-                baselineX = origin.x + alignOffset;
-                // In PDF space, lower-left origin is (origin.x, origin.y).
-                // The top of the bounding box is (origin.y + elementHeightPt).
-                // The text baseline sits at (top - ascentPt).
-                baselineY = origin.y + elementHeightPt - ascentPt;
+                if (xPct > 1.0f || yPct > 1.0f) {
+                    // Absolute point positioning from legacy templates (e.g. Jav(a)lution)
+                    if ("CENTER".equalsIgnoreCase(alignment)) {
+                        baselineX = origin.x - (stringWidth / 2.0f);
+                    } else if ("RIGHT".equalsIgnoreCase(alignment)) {
+                        baselineX = origin.x - stringWidth;
+                    } else {
+                        baselineX = origin.x;
+                    }
+                    baselineY = origin.y;
+                } else {
+                    baselineX = origin.x + alignOffset;
+                    // In PDF space, lower-left origin is (origin.x, origin.y).
+                    // The top of the bounding box is (origin.y + elementHeightPt).
+                    // The text baseline sits at (top - ascentPt).
+                    baselineY = origin.y + elementHeightPt - ascentPt;
+                }
                 break;
         }
 

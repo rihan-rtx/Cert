@@ -11,6 +11,8 @@ spring:
         format_sql: false
 
 app:
+  security:
+    trusted-proxies: 127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
   tenant-hmac-secret: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
   jwt:
     secret: supersecretjwtkeythatisatleast256bitslongforhs256signatureverification1234

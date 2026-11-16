@@ -1,7 +1,9 @@
 package com.certgen.v2.dto;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -106,6 +108,7 @@ public class LayoutElementDto {
         return fontSize;
     }
 
+    @JsonAlias({"fontSize", "font_size"})
     public void setFontSize(float fontSize) {
         this.fontSize = fontSize;
     }
@@ -114,6 +117,7 @@ public class LayoutElementDto {
         return fontFamily;
     }
 
+    @JsonAlias({"fontFamily", "font_family"})
     public void setFontFamily(String fontFamily) {
         this.fontFamily = fontFamily;
     }
@@ -122,8 +126,42 @@ public class LayoutElementDto {
         return fontStyle;
     }
 
+    @JsonAlias({"fontStyle", "font_style"})
     public void setFontStyle(String fontStyle) {
         this.fontStyle = fontStyle;
+    }
+
+    @JsonAlias({"font"})
+    public void setFont(String font) {
+        if (font != null) {
+            String lower = font.toLowerCase();
+            if (lower.contains("times")) {
+                this.fontFamily = "TIMES_ROMAN";
+                if (lower.contains("bold") && (lower.contains("italic") || lower.contains("oblique"))) {
+                    this.fontStyle = "BOLD_ITALIC";
+                } else if (lower.contains("bold")) {
+                    this.fontStyle = "BOLD";
+                } else if (lower.contains("italic") || lower.contains("oblique")) {
+                    this.fontStyle = "ITALIC";
+                }
+            } else if (lower.contains("helvetica")) {
+                this.fontFamily = "HELVETICA";
+                if (lower.contains("bold") && (lower.contains("italic") || lower.contains("oblique"))) {
+                    this.fontStyle = "BOLD_ITALIC";
+                } else if (lower.contains("bold")) {
+                    this.fontStyle = "BOLD";
+                } else if (lower.contains("italic") || lower.contains("oblique")) {
+                    this.fontStyle = "ITALIC";
+                }
+            } else {
+                this.fontFamily = font;
+            }
+        }
+    }
+
+    @JsonAlias({"text"})
+    public void setText(String text) {
+        this.defaultValue = text;
     }
 
     public String getColor() {

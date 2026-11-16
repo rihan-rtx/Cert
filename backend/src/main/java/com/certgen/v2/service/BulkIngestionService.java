@@ -35,18 +35,21 @@ public class BulkIngestionService {
     private final ObjectMapper objectMapper;
     private final WalletService walletService;
     private final PricingService pricingService;
+    private final OrganizationLifecycleService organizationLifecycleService;
 
     public BulkIngestionService(
             JdbcTemplate jdbcTemplate,
             TenantContextService tenantContextService,
             ObjectMapper objectMapper,
             WalletService walletService,
-            PricingService pricingService) {
+            PricingService pricingService,
+            OrganizationLifecycleService organizationLifecycleService) {
         this.jdbcTemplate = jdbcTemplate;
         this.tenantContextService = tenantContextService;
         this.objectMapper = objectMapper;
         this.walletService = walletService;
         this.pricingService = pricingService;
+        this.organizationLifecycleService = organizationLifecycleService;
     }
 
     public record IngestedRow(
@@ -68,6 +71,9 @@ public class BulkIngestionService {
             String defaultCourseName,
             String duplicatePolicy
     ) throws Exception {
+        if (organizationLifecycleService != null) {
+            organizationLifecycleService.validateOrganizationActive(organizationId);
+        }
         tenantContextService.applyTenantContext(organizationId);
 
         if (file == null || file.isEmpty()) {

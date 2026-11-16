@@ -16,14 +16,17 @@ public class AuthService {
     private final JdbcTemplate superAdminJdbcTemplate;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenService jwtTokenService;
+    private final PlatformAdminAuthService platformAdminAuthService;
 
     public AuthService(
             @Qualifier("superAdminJdbcTemplate") JdbcTemplate superAdminJdbcTemplate,
             PasswordEncoder passwordEncoder,
-            JwtTokenService jwtTokenService) {
+            JwtTokenService jwtTokenService,
+            PlatformAdminAuthService platformAdminAuthService) {
         this.superAdminJdbcTemplate = superAdminJdbcTemplate;
         this.passwordEncoder = passwordEncoder;
         this.jwtTokenService = jwtTokenService;
+        this.platformAdminAuthService = platformAdminAuthService;
     }
 
     public record AuthResponse(
@@ -103,35 +106,11 @@ public class AuthService {
     }
 
     /**
-     * Authenticates a platform super admin.
+     * Authenticates a platform super admin (Stage 1: password verification returning pre-auth token).
      */
-    @Transactional
     public AuthResponse loginSuperAdmin(String email, String rawPassword) {
-        Map<String, Object> admin;
-        try {
-            admin = superAdminJdbcTemplate.queryForMap(
-                    "SELECT id, password_hash, is_active FROM platform_admins WHERE email = ?",
-                    email
-            );
-        } catch (Exception e) {
-            throw new IllegalArgumentException("Invalid platform admin credentials");
-        }
-
-        String passwordHash = (String) admin.get("password_hash");
-        if (!passwordEncoder.matches(rawPassword, passwordHash)) {
-            throw new IllegalArgumentException("Invalid platform admin credentials");
-        }
-
-        Boolean isActive = (Boolean) admin.get("is_active");
-        if (!Boolean.TRUE.equals(isActive)) {
-            throw new IllegalStateException("Platform admin account disabled");
-        }
-
-        UUID adminId = (UUID) admin.get("id");
-        superAdminJdbcTemplate.update("UPDATE platform_admins SET last_login_at = NOW() WHERE id = ?", adminId);
-
-        String token = jwtTokenService.generateSuperAdminToken(adminId, email);
-        return new AuthResponse(token, adminId, null, email, "SUPER_ADMIN");
+        PlatformAdminAuthService.LoginResult result = platformAdminAuthService.initiateLogin(email, rawPassword);
+        return new AuthResponse(result.preAuthToken(), result.adminId(), null, email, "PRE_AUTH_SUPER_ADMIN");
     }
 }
 

@@ -10,6 +10,7 @@ import org.apache.commons.codec.binary.Hex;
 import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,6 +34,7 @@ public class RazorpayPaymentService {
     private final TenantContextService tenantContextService;
     private final JdbcTemplate jdbcTemplate;
     private final Environment env;
+    private final OrganizationLifecycleService organizationLifecycleService;
 
     private final String keyId;
     private final String keySecret;
@@ -46,6 +48,19 @@ public class RazorpayPaymentService {
             @Value("${razorpay.key-id:rzp_test_placeholder}") String keyId,
             @Value("${razorpay.key-secret:rzp_secret_placeholder}") String keySecret,
             @Value("${razorpay.webhook-secret:rzp_webhook_secret_placeholder}") String webhookSecret) {
+        this(creditPackageService, tenantContextService, jdbcTemplate, env, keyId, keySecret, webhookSecret, null);
+    }
+
+    @Autowired
+    public RazorpayPaymentService(
+            CreditPackageService creditPackageService,
+            TenantContextService tenantContextService,
+            JdbcTemplate jdbcTemplate,
+            Environment env,
+            @Value("${razorpay.key-id:rzp_test_placeholder}") String keyId,
+            @Value("${razorpay.key-secret:rzp_secret_placeholder}") String keySecret,
+            @Value("${razorpay.webhook-secret:rzp_webhook_secret_placeholder}") String webhookSecret,
+            OrganizationLifecycleService organizationLifecycleService) {
         this.creditPackageService = creditPackageService;
         this.tenantContextService = tenantContextService;
         this.jdbcTemplate = jdbcTemplate;
@@ -53,6 +68,7 @@ public class RazorpayPaymentService {
         this.keyId = keyId;
         this.keySecret = keySecret;
         this.webhookSecret = webhookSecret;
+        this.organizationLifecycleService = organizationLifecycleService;
     }
 
     @PostConstruct
@@ -89,6 +105,9 @@ public class RazorpayPaymentService {
      */
     @Transactional
     public PaymentOrderResponseDto createPaymentOrder(UUID organizationId, UUID packageId) {
+        if (organizationLifecycleService != null) {
+            organizationLifecycleService.validateOrganizationActive(organizationId);
+        }
         tenantContextService.applyTenantContext(organizationId);
 
         CreditPackageDto pkg = creditPackageService.getPackage(packageId);

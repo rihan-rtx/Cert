@@ -11,6 +11,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -21,6 +24,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.io.ByteArrayOutputStream;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -44,6 +49,7 @@ public class CertificateIssuanceService {
     private final WalletService walletService;
     private final PricingService pricingService;
     private final EmailOutboxService emailOutboxService;
+    private final OrganizationLifecycleService organizationLifecycleService;
 
     public CertificateIssuanceService(
             JdbcTemplate jdbcTemplate,
@@ -55,7 +61,8 @@ public class CertificateIssuanceService {
             @Value("${app.verify.base-url:https://certgen.io/verify}") String publicVerifyBaseUrl,
             WalletService walletService,
             PricingService pricingService,
-            EmailOutboxService emailOutboxService) {
+            EmailOutboxService emailOutboxService,
+            OrganizationLifecycleService organizationLifecycleService) {
         this.jdbcTemplate = jdbcTemplate;
         this.adminJdbcTemplate = adminJdbcTemplate;
         this.tenantContextService = tenantContextService;
@@ -68,6 +75,7 @@ public class CertificateIssuanceService {
         this.walletService = walletService;
         this.pricingService = pricingService;
         this.emailOutboxService = emailOutboxService;
+        this.organizationLifecycleService = organizationLifecycleService;
     }
 
     public static class DuplicateCertificateException extends RuntimeException {
@@ -113,6 +121,9 @@ public class CertificateIssuanceService {
      */
     @Transactional(noRollbackFor = DuplicateCertificateException.class)
     public CertificateResponseDto issueSingleCertificate(UUID organizationId, SingleCertificateIssueRequest request) {
+        if (organizationLifecycleService != null) {
+            organizationLifecycleService.validateOrganizationActive(organizationId);
+        }
         tenantContextService.applyTenantContext(organizationId);
 
         UUID templateVersionId = resolveTemplateVersionId(organizationId, request.getTemplateVersionId(),
@@ -260,6 +271,9 @@ public class CertificateIssuanceService {
             String policy,
             String eventId,
             Map<String, String> customFields) {
+        if (organizationLifecycleService != null) {
+            organizationLifecycleService.validateOrganizationActive(organizationId);
+        }
         tenantContextService.applyTenantContext(organizationId);
 
         String idempotencyHash = null;
@@ -338,8 +352,8 @@ public class CertificateIssuanceService {
      */
     public CertificateVerificationResponseDto verifyPublicCertificate(String certificateCode) {
         if (certificateCode == null || certificateCode.isBlank()) {
-            return new CertificateVerificationResponseDto(false, null, null, null, null, null, "NOT_FOUND",
-                    "Empty certificate ID");
+            return new CertificateVerificationResponseDto(false, null, null, null, null, null, "INVALID",
+                    "Certificate ID required");
         }
 
         String sql = "SELECT c.certificate_id, c.recipient_name, c.course_name, c.issue_date, c.status, c.revocation_reason, o.name as org_name "
@@ -444,11 +458,10 @@ public class CertificateIssuanceService {
         tenantContextService.applyTenantContext(organizationId);
 
         String sql = "SELECT c.certificate_id, c.recipient_name, c.recipient_email, c.course_name, c.issue_date, c.custom_fields_json, "
-                +
-                "v.background_file_url, v.background_type, v.layout_json " +
-                "FROM certificates c " +
-                "JOIN template_versions v ON c.template_version_id = v.id " +
-                "WHERE c.id = ? AND c.organization_id = ?";
+                + "v.background_file_url, v.background_type, v.layout_json "
+                + "FROM certificates c "
+                + "JOIN template_versions v ON c.template_version_id = v.id "
+                + "WHERE c.id = ? AND c.organization_id = ?";
 
         return jdbcTemplate.queryForObject(sql, (rs, rowNum) -> {
             try {
@@ -462,31 +475,101 @@ public class CertificateIssuanceService {
                 String bgType = rs.getString("background_type");
                 String layoutJson = rs.getString("layout_json");
 
-                LayoutDefinitionDto layout = objectMapper.readValue(layoutJson, LayoutDefinitionDto.class);
-                byte[] bgBytes = storageService.loadAsset(bgUrl);
-
-                Map<String, String> dataMap = new HashMap<>();
-                dataMap.put("recipient_name", name);
-                dataMap.put("recipient_email", email);
-                dataMap.put("course_name", course);
-                dataMap.put("issue_date", date.toString());
-                dataMap.put("certificate_id", certCode);
-                dataMap.put("verification_url", publicVerifyBaseUrl + "?certId=" + certCode);
-
-                if (customJson != null && !customJson.isBlank()) {
-                    try {
-                        Map<String, Object> custom = objectMapper.readValue(customJson, new TypeReference<>() {
-                        });
-                        custom.forEach((k, v) -> dataMap.put(k, String.valueOf(v)));
-                    } catch (Exception ignored) {
-                    }
-                }
-
-                return renderEngineService.renderCertificate(bgBytes, bgType, layout, dataMap);
+                return renderPdfInternal(certCode, name, email, course, date, customJson, bgUrl, bgType, layoutJson);
             } catch (Exception e) {
                 throw new RuntimeException("Failed to render on-demand certificate PDF: " + e.getMessage(), e);
             }
         }, certificateId, organizationId);
+    }
+
+    /**
+     * Public On-Demand PDF Streaming without permanent storage (M6.3).
+     * Validates certificate existence across all organizations via
+     * superAdminJdbcTemplate.
+     */
+    @Transactional(readOnly = true)
+    public byte[] renderPublicCertificatePdf(String certificateCode) throws Exception {
+        if (certificateCode == null || certificateCode.trim().isEmpty()) {
+            throw new IllegalArgumentException("Certificate ID is required");
+        }
+
+        String sql = "SELECT c.certificate_id, c.recipient_name, c.recipient_email, c.course_name, c.issue_date, c.status, "
+                + "c.custom_fields_json, v.background_file_url, v.background_type, v.layout_json "
+                + "FROM certificates c "
+                + "JOIN template_versions v ON c.template_version_id = v.id "
+                + "WHERE c.certificate_id = ?";
+
+        try {
+            return adminJdbcTemplate.queryForObject(sql, (rs, rowNum) -> {
+                try {
+                    String certCode = rs.getString("certificate_id");
+                    String name = rs.getString("recipient_name");
+                    String email = rs.getString("recipient_email");
+                    String course = rs.getString("course_name");
+                    LocalDate date = rs.getDate("issue_date").toLocalDate();
+                    String status = rs.getString("status");
+                    String customJson = rs.getString("custom_fields_json");
+                    String bgUrl = rs.getString("background_file_url");
+                    String bgType = rs.getString("background_type");
+                    String layoutJson = rs.getString("layout_json");
+
+                    return renderPdfInternal(certCode, name, email, course, date, customJson, bgUrl, bgType,
+                            layoutJson);
+                } catch (Exception e) {
+                    throw new RuntimeException("Failed to render on-demand certificate PDF: " + e.getMessage(), e);
+                }
+            }, certificateCode.trim());
+        } catch (EmptyResultDataAccessException e) {
+            throw new IllegalArgumentException("Certificate not found: " + certificateCode);
+        }
+    }
+
+    private byte[] renderPdfInternal(
+            String certCode,
+            String name,
+            String email,
+            String course,
+            LocalDate date,
+            String customJson,
+            String bgUrl,
+            String bgType,
+            String layoutJson) throws Exception {
+
+        LayoutDefinitionDto layout = objectMapper.readValue(layoutJson, LayoutDefinitionDto.class);
+
+        byte[] bgBytes;
+        if ("CANVAS".equalsIgnoreCase(bgType) || (bgUrl != null && bgUrl.startsWith("builtin://"))
+                || storageService == null) {
+            try (PDDocument blankDoc = new PDDocument()) {
+                blankDoc.addPage(new PDPage(new PDRectangle(842, 595)));
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                blankDoc.save(baos);
+                bgBytes = baos.toByteArray();
+            }
+            bgType = "PDF";
+        } else {
+            bgBytes = storageService.loadAsset(bgUrl);
+        }
+
+        Map<String, String> dataMap = new HashMap<>();
+        dataMap.put("recipient_name", name);
+        dataMap.put("recipient_email", email != null ? email : "");
+        dataMap.put("course_name", course);
+        dataMap.put("issue_date", date != null ? date.toString() : "");
+        dataMap.put("certificate_id", certCode);
+        dataMap.put("verification_url", publicVerifyBaseUrl + "?certId=" + certCode);
+        dataMap.put("watermark", "Certificate ID: " + certCode);
+
+        if (customJson != null && !customJson.isBlank()) {
+            try {
+                Map<String, Object> custom = objectMapper.readValue(customJson, new TypeReference<>() {
+                });
+                custom.forEach((k, v) -> dataMap.put(k, String.valueOf(v)));
+            } catch (Exception ignored) {
+            }
+        }
+
+        return renderEngineService.renderCertificate(bgBytes, bgType, layout, dataMap);
     }
 
     private UUID resolveTemplateVersionId(UUID organizationId, UUID templateVersionId, UUID templateId) {

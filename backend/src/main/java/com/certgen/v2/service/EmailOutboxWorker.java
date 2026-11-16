@@ -102,6 +102,11 @@ public class EmailOutboxWorker {
             String recipientName = String.valueOf(certRow.get("recipient_name"));
             String courseName = String.valueOf(certRow.get("course_name"));
             String recipientEmail = details.recipientEmail();
+            if (recipientEmail != null && (recipientEmail.endsWith(".invalid") || recipientEmail.endsWith("@unspecified.legacy.invalid"))) {
+                log.info("Suppressed outbound email delivery to legacy placeholder recipient: {}", recipientEmail);
+                emailOutboxService.recordPermanentSuppression(outboxId, "Permanent suppression: recipient address is an unrouteable legacy placeholder", fenceToken);
+                return;
+            }
             String verifyUrl = publicVerifyBaseUrl + "?certId=" + certCode;
 
             // Generate vector PDF on demand

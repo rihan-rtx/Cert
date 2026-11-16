@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Date;
 import java.util.UUID;
 
@@ -18,7 +19,7 @@ public class JwtTokenService {
     private final long expirationMs;
 
     public JwtTokenService(
-            @Value("${app.jwt.secret:supersecretjwtkeythatisatleast256bitslongforhs256signatureverification1234}") String secret,
+            @Value("${app.jwt.secret:}") String secret,
             @Value("${app.jwt.expiration-ms:86400000}") long expirationMs) {
         this.key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.expirationMs = expirationMs;
@@ -39,7 +40,31 @@ public class JwtTokenService {
                 .compact();
     }
 
-    public String generateSuperAdminToken(UUID adminId, String email) {
+    /**
+     * Generates a short-lived pre-authentication token for Stage 1 super-admin login.
+     * Restricted to MFA verification and enrollment endpoints.
+     */
+    public String generatePreAuthToken(UUID adminId, String email, int tokenVersion) {
+        Date now = new Date();
+        Date expiryDate = new Date(now.getTime() + 300_000); // 5 minutes TTL
+
+        return Jwts.builder()
+                .subject(adminId.toString())
+                .claim("email", email)
+                .claim("role", "PRE_AUTH_SUPER_ADMIN")
+                .claim("mfa_verified", false)
+                .claim("token_version", tokenVersion)
+                .issuedAt(now)
+                .expiration(expiryDate)
+                .signWith(key)
+                .compact();
+    }
+
+    /**
+     * Internal factory method callable upon successful MFA completion.
+     * Accessible by PlatformAdminAuthService to mint verified tokens.
+     */
+    public String generateMfaVerifiedSuperAdminToken(UUID adminId, String email, int tokenVersion) {
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + expirationMs);
 
@@ -47,6 +72,8 @@ public class JwtTokenService {
                 .subject(adminId.toString())
                 .claim("email", email)
                 .claim("role", "SUPER_ADMIN")
+                .claim("mfa_verified", true)
+                .claim("token_version", tokenVersion)
                 .issuedAt(now)
                 .expiration(expiryDate)
                 .signWith(key)
@@ -61,4 +88,3 @@ public class JwtTokenService {
                 .getPayload();
     }
 }
-

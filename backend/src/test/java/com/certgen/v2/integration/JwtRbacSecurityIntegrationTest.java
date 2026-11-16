@@ -2,6 +2,7 @@ package com.certgen.v2.integration;
 
 import com.certgen.v2.BaseIntegrationTest;
 import com.certgen.v2.security.JwtTokenService;
+import com.certgen.v2.testutil.TestJwtTokenFactory;
 import com.certgen.v2.service.AuthService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -117,7 +118,7 @@ public class JwtRbacSecurityIntegrationTest extends BaseIntegrationTest {
                 platformAdminId, superEmail, passwordEncoder.encode("SuperSecret123")
         );
 
-        String superToken = jwtTokenService.generateSuperAdminToken(platformAdminId, superEmail);
+        String superToken = TestJwtTokenFactory.createSuperAdminToken(platformAdminId, superEmail);
 
         mockMvc.perform(get("/api/superadmin/metrics")
                         .header("Authorization", "Bearer " + superToken))

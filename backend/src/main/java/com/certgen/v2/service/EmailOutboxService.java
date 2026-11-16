@@ -48,6 +48,10 @@ public class EmailOutboxService {
     public UUID queueEmail(UUID organizationId, UUID certificateId, String recipientEmail, String senderIdentity) {
         tenantContextService.applyTenantContext(organizationId);
 
+        if (recipientEmail != null && (recipientEmail.endsWith(".invalid") || recipientEmail.endsWith("@unspecified.legacy.invalid"))) {
+            throw new IllegalArgumentException("Cannot queue email for placeholder/missing legacy recipient address: " + recipientEmail);
+        }
+
         UUID outboxId = UUID.randomUUID();
         String effectiveSender = (senderIdentity != null && !senderIdentity.isBlank())
                 ? senderIdentity.trim()
@@ -128,6 +132,13 @@ public class EmailOutboxService {
         String sql = "UPDATE email_outbox SET status = 'SENT', provider_message_id = ?, sent_at = NOW(), error_message = NULL " +
                 "WHERE id = ? AND fence_token = ?";
         return superAdminJdbcTemplate.update(sql, providerMessageId, outboxId, fenceToken) > 0;
+    }
+
+    @Transactional
+    public boolean recordPermanentSuppression(UUID outboxId, String suppressionReason, long fenceToken) {
+        String sql = "UPDATE email_outbox SET status = 'FAILED', worker_id = NULL, error_message = ? " +
+                "WHERE id = ? AND fence_token = ?";
+        return superAdminJdbcTemplate.update(sql, suppressionReason, outboxId, fenceToken) > 0;
     }
 
     @Transactional
@@ -283,6 +294,15 @@ public class EmailOutboxService {
     @Transactional
     public boolean retryOutboxTask(UUID organizationId, UUID outboxId) {
         tenantContextService.applyTenantContext(organizationId);
+
+        String checkSql = "SELECT recipient_email FROM email_outbox WHERE id = ? AND organization_id = ?";
+        List<String> emails = jdbcTemplate.queryForList(checkSql, String.class, outboxId, organizationId);
+        if (!emails.isEmpty()) {
+            String email = emails.get(0);
+            if (email != null && (email.endsWith(".invalid") || email.endsWith("@unspecified.legacy.invalid"))) {
+                return false;
+            }
+        }
 
         String sql = "UPDATE email_outbox " +
                 "SET status = 'PENDING', worker_id = NULL, next_attempt_at = NOW(), attempt_count = 0, error_message = NULL " +

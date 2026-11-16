@@ -20,5 +20,8 @@ public record CertificateResponseDto(
         Map<String, Object> customFields,
         Instant createdAt
 ) {
+    public String getVerifyUrl() {
+        return verificationUrl;
+    }
 }
 

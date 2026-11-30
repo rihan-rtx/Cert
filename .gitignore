@@ -15,3 +15,8 @@ dist/
 *.iml
 uploads/
 **/uploads/
+
+# Environment secrets
+.env
+.env.*
+!.env.example

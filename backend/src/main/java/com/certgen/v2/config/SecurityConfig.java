@@ -118,11 +118,13 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
 
-        // 1. Public Verification Policy: Permissive GET for universal verification embedding
+        // 1. Public Verification Policy: Permissive GET for universal verification
+        // embedding
         CorsConfiguration publicVerifyCors = new CorsConfiguration();
         publicVerifyCors.setAllowedOriginPatterns(List.of("*"));
         publicVerifyCors.setAllowedMethods(List.of("GET", "OPTIONS"));
-        publicVerifyCors.setAllowedHeaders(List.of("Accept", "Content-Type", "Origin", "X-Forwarded-For", "User-Agent"));
+        publicVerifyCors
+                .setAllowedHeaders(List.of("Accept", "Content-Type", "Origin", "X-Forwarded-For", "User-Agent"));
         publicVerifyCors.setAllowCredentials(false);
         publicVerifyCors.setMaxAge(3600L);
 
@@ -137,8 +139,7 @@ public class SecurityConfig {
                 "http://localhost:[*]",
                 "http://127.0.0.1:[*]",
                 "https://*.certgen.com",
-                "https://certgen.com"
-        ));
+                "https://certgen.com"));
         apiCors.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"));
         apiCors.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "X-Requested-With", "Origin"));
         apiCors.setAllowCredentials(true);

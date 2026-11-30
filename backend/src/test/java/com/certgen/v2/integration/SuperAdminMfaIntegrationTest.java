@@ -1,4 +1,4 @@
-﻿package com.certgen.v2.integration;
+package com.certgen.v2.integration;
 
 import com.certgen.v2.BaseIntegrationTest;
 import com.certgen.v2.security.JwtTokenService;

@@ -1,0 +1,119 @@
+# ==============================================================================
+# Digital Certificate Generator v2 - Production Docker Compose Specification
+# Architecture Baseline: V2_UPDATE_PLAN.md (v2.1.0-FROZEN)
+# Services: PostgreSQL 16 Alpine + Spring Boot 3.3.x Application Container (No Redis)
+# ==============================================================================
+
+services:
+  # ----------------------------------------------------------------------------
+  # PostgreSQL 16 Database Service
+  # ----------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: certgen-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-certgen}
+      POSTGRES_USER: ${DB_ADMIN_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_ADMIN_PASSWORD}
+      DB_TENANT_USER: ${DB_TENANT_USER:-app_tenant_user}
+      DB_TENANT_PASSWORD: ${DB_TENANT_PASSWORD}
+      DB_SUPERADMIN_USER: ${DB_SUPERADMIN_USER:-app_superadmin_user}
+      DB_SUPERADMIN_PASSWORD: ${DB_SUPERADMIN_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    networks:
+      - certgen_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  # ----------------------------------------------------------------------------
+  # Digital Certificate Generator Backend Service
+  # ----------------------------------------------------------------------------
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: certgen-backend:2.0.0
+    container_name: certgen-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Profile & Networking
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
+      PORT: 8080
+
+      # Database Connectivity & Dual Connection Pools
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-certgen}
+      DB_ADMIN_USER: ${DB_ADMIN_USER:-postgres}
+      DB_ADMIN_PASSWORD: ${DB_ADMIN_PASSWORD}
+      DB_TENANT_USER: ${DB_TENANT_USER:-app_tenant_user}
+      DB_TENANT_PASSWORD: ${DB_TENANT_PASSWORD}
+      DB_SUPERADMIN_USER: ${DB_SUPERADMIN_USER:-app_superadmin_user}
+      DB_SUPERADMIN_PASSWORD: ${DB_SUPERADMIN_PASSWORD}
+
+      # Cryptographic Keys (Strict Production Validation Enforced)
+      JWT_SECRET: ${JWT_SECRET}
+      APP_TENANT_HMAC_SECRET: ${APP_TENANT_HMAC_SECRET}
+      APP_SECURITY_TRUSTED_PROXIES: ${APP_SECURITY_TRUSTED_PROXIES:-127.0.0.1/32,::1/128}
+
+      # Transactional Email & Outbox Worker
+      APP_EMAIL_PROVIDER: ${APP_EMAIL_PROVIDER:-ses}
+      APP_EMAIL_ALLOW_MOCK: ${APP_EMAIL_ALLOW_MOCK:-false}
+      APP_EMAIL_WORKER_ENABLED: ${APP_EMAIL_WORKER_ENABLED:-true}
+      APP_EMAIL_WORKER_POLL_INTERVAL_MS: ${APP_EMAIL_WORKER_POLL_INTERVAL_MS:-3000}
+      APP_EMAIL_REAPER_ENABLED: ${APP_EMAIL_REAPER_ENABLED:-true}
+      APP_EMAIL_REAPER_INTERVAL_MS: ${APP_EMAIL_REAPER_INTERVAL_MS:-60000}
+      APP_MAIL_SENDER_IDENTITY: ${APP_MAIL_SENDER_IDENTITY:-noreply@certgen.io}
+
+      # AWS SES & SNS Integration
+      AWS_SES_REGION: ${AWS_SES_REGION:-us-east-1}
+      AWS_SES_ACCESS_KEY: ${AWS_SES_ACCESS_KEY:-}
+      AWS_SES_SECRET_KEY: ${AWS_SES_SECRET_KEY:-}
+      AWS_SES_ENDPOINT: ${AWS_SES_ENDPOINT:-}
+      AWS_SNS_TOPIC_ARN: ${AWS_SNS_TOPIC_ARN:-}
+      APP_EMAIL_SNS_ENFORCE_SIGNATURE: ${APP_EMAIL_SNS_ENFORCE_SIGNATURE:-true}
+
+      # Razorpay Payment Gateway (Live production credentials)
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+    volumes:
+      - app_uploads:/app/uploads
+    ports:
+      - "${PORT:-8080}:8080"
+    networks:
+      - certgen_network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q 'UP' || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+
+# ------------------------------------------------------------------------------
+# Persistent Storage Volumes
+# ------------------------------------------------------------------------------
+volumes:
+  postgres_data:
+    driver: local
+  app_uploads:
+    driver: local
+
+# ------------------------------------------------------------------------------
+# Isolated Bridge Network
+# ------------------------------------------------------------------------------
+networks:
+  certgen_network:
+    driver: bridge

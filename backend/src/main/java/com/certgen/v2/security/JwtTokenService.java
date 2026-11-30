@@ -41,7 +41,8 @@ public class JwtTokenService {
     }
 
     /**
-     * Generates a short-lived pre-authentication token for Stage 1 super-admin login.
+     * Generates a short-lived pre-authentication token for Stage 1 super-admin
+     * login.
      * Restricted to MFA verification and enrollment endpoints.
      */
     public String generatePreAuthToken(UUID adminId, String email, int tokenVersion) {

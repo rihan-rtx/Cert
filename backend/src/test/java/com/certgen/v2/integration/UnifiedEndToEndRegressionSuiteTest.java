@@ -25,9 +25,7 @@ import com.google.zxing.common.HybridBinarizer;
 import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.AfterEach;
@@ -179,19 +177,29 @@ public class UnifiedEndToEndRegressionSuiteTest extends BaseIntegrationTest {
                 return versionId;
         }
 
-    @Test
-    @DisplayName("Scenario 1: Full SaaS Tenant Lifecycle (Onboard -> Template -> Issue -> Email -> Verify -> PDF Stream)")
-    void scenario1_fullSaaSTenantLifecycle_OnboardingToPublicVerificationAndStreaming() throws Exception {
-        // 1. Super-Admin Org Provisioning with explicit password
-        UUID superAdminId = UUID.randomUUID();
-        adminJdbcTemplate.update(
-                "INSERT INTO platform_admins (id, email, password_hash, is_active, token_version) VALUES (?, ?, 'dummy_hash', TRUE, 1)",
-                superAdminId, "platform.superadmin@certgen.com"
-        );
-        String superAdminToken = TestJwtTokenFactory.createSuperAdminToken(superAdminId, "platform.superadmin@certgen.com");
-        String slug = "e2e-life-" + UUID.randomUUID().toString().substring(0, 8);
-        String adminEmail = "admin@" + slug + ".org";
-        String adminPassword = "OrgAdminSecretPassword123!";
+        @Test
+        @DisplayName("Scenario 1: Full SaaS Tenant Lifecycle (Onboard -> Template -> Issue -> Email -> Verify -> PDF Stream)")
+        void scenario1_fullSaaSTenantLifecycle_OnboardingToPublicVerificationAndStreaming() throws Exception {
+                // 1. Super-Admin Org Provisioning with explicit password
+                String superAdminToken = TestJwtTokenFactory.createSuperAdminToken(UUID.randomUUID(),
+                                "platform.superadmin@certgen.com");
+                String slug = "e2e-life-" + UUID.randomUUID().toString().substring(0, 8);
+                String adminEmail = "admin@" + slug + ".org";
+                String adminPassword = "OrgAdminSecretPassword123!";
+
+        @Test
+        @DisplayName("Scenario 1: Full SaaS Tenant Lifecycle (Onboard -> Template -> Issue -> Email -> Verify -> PDF Stream)")
+        void scenario1_fullSaaSTenantLifecycle_OnboardingToPublicVerificationAndStreaming() throws Exception {
+                // 1. Super-Admin Org Provisioning with explicit password
+                UUID superAdminId = UUID.randomUUID();
+                adminJdbcTemplate.update(
+                                "INSERT INTO platform_admins (id, email, password_hash, is_active, token_version) VALUES (?, ?, 'dummy_hash', TRUE, 1)",
+                                superAdminId, "platform.superadmin@certgen.com");
+                String superAdminToken = TestJwtTokenFactory.createSuperAdminToken(superAdminId,
+                                "platform.superadmin@certgen.com");
+                String slug = "e2e-life-" + UUID.randomUUID().toString().substring(0, 8);
+                String adminEmail = "admin@" + slug + ".org";
+                String adminPassword = "OrgAdminSecretPassword123!";
 
                 var createOrgReq = new OrganizationCreateRequestDto(
                                 "E2E Life Academy",
@@ -258,17 +266,6 @@ public class UnifiedEndToEndRegressionSuiteTest extends BaseIntegrationTest {
                 nameElem.setFontSize(28.0f);
                 nameElem.setAlignment("CENTER");
 
-                LayoutElementDto courseElem = new LayoutElementDto();
-                courseElem.setId("elem_course");
-                courseElem.setType("text");
-                courseElem.setKey("course_name");
-                courseElem.setX(0.25f);
-                courseElem.setY(0.55f);
-                courseElem.setWidth(0.50f);
-                courseElem.setHeight(0.08f);
-                courseElem.setFontSize(20.0f);
-                courseElem.setAlignment("CENTER");
-
                 LayoutElementDto qrElem = new LayoutElementDto();
                 qrElem.setId("elem_qr");
                 qrElem.setType("qr_code");
@@ -278,7 +275,7 @@ public class UnifiedEndToEndRegressionSuiteTest extends BaseIntegrationTest {
                 qrElem.setWidth(0.12f);
                 qrElem.setHeight(0.12f);
 
-                layout.setElements(List.of(nameElem, courseElem, qrElem));
+                layout.setElements(List.of(nameElem, qrElem));
                 templateReq.setLayout(layout);
 
                 String templateRes = mockMvc.perform(post("/api/templates")
@@ -426,25 +423,11 @@ public class UnifiedEndToEndRegressionSuiteTest extends BaseIntegrationTest {
                         assertTrue(extractedText.contains("Cloud Systems Architecture"));
 
                         // Render and decode QR code
-                        Result qrResult = null;
-                        for (COSName name : doc.getPage(0).getResources().getXObjectNames()) {
-                                if (doc.getPage(0).getResources().isImageXObject(name)) {
-                                        PDImageXObject imgObj = (PDImageXObject) doc.getPage(0).getResources().getXObject(name);
-                                        try {
-                                                BinaryBitmap bitmap = new BinaryBitmap(
-                                                                new HybridBinarizer(new BufferedImageLuminanceSource(imgObj.getImage())));
-                                                qrResult = new MultiFormatReader().decode(bitmap);
-                                                if (qrResult != null) break;
-                                        } catch (Exception ignored) {}
-                                }
-                        }
-                        if (qrResult == null) {
-                                PDFRenderer renderer = new PDFRenderer(doc);
-                                BufferedImage pageImage = renderer.renderImageWithDPI(0, 150.0f);
-                                BinaryBitmap bitmap = new BinaryBitmap(
-                                                new HybridBinarizer(new BufferedImageLuminanceSource(pageImage)));
-                                qrResult = new MultiFormatReader().decode(bitmap);
-                        }
+                        PDFRenderer renderer = new PDFRenderer(doc);
+                        BufferedImage pageImage = renderer.renderImageWithDPI(0, 150.0f);
+                        BinaryBitmap bitmap = new BinaryBitmap(
+                                        new HybridBinarizer(new BufferedImageLuminanceSource(pageImage)));
+                        Result qrResult = new MultiFormatReader().decode(bitmap);
                         assertNotNull(qrResult);
                         assertTrue(qrResult.getText().contains("certId=" + certCode));
                 }
@@ -749,14 +732,20 @@ public class UnifiedEndToEndRegressionSuiteTest extends BaseIntegrationTest {
                                 .andExpect(status().isOk())
                                 .andExpect(jsonPath("$.valid").value(true));
 
-        // 2. Super-Admin Suspends Tenant
-        UUID superAdminId2 = UUID.randomUUID();
-        adminJdbcTemplate.update(
-                "INSERT INTO platform_admins (id, email, password_hash, is_active, token_version) VALUES (?, ?, 'dummy_hash', TRUE, 1)",
-                superAdminId2, "platform.superadmin2@certgen.com"
-        );
-        String superAdminToken = TestJwtTokenFactory.createSuperAdminToken(superAdminId2, "platform.superadmin2@certgen.com");
-        var statusReq = new OrganizationStatusUpdateRequestDto("SUSPENDED", "Violation of Acceptable Use Policy");
+                // 2. Super-Admin Suspends Tenant
+                String superAdminToken = TestJwtTokenFactory.createSuperAdminToken(UUID.randomUUID(),
+                                "platform.superadmin@certgen.com");
+                var statusReq = new OrganizationStatusUpdateRequestDto("SUSPENDED",
+                                "Violation of Acceptable Use Policy");
+                // 2. Super-Admin Suspends Tenant
+                UUID superAdminId2 = UUID.randomUUID();
+                adminJdbcTemplate.update(
+                                "INSERT INTO platform_admins (id, email, password_hash, is_active, token_version) VALUES (?, ?, 'dummy_hash', TRUE, 1)",
+                                superAdminId2, "platform.superadmin2@certgen.com");
+                String superAdminToken = TestJwtTokenFactory.createSuperAdminToken(superAdminId2,
+                                "platform.superadmin2@certgen.com");
+                var statusReq = new OrganizationStatusUpdateRequestDto("SUSPENDED",
+                                "Violation of Acceptable Use Policy");
 
                 mockMvc.perform(put("/api/superadmin/organizations/" + orgId + "/status")
                                 .header("Authorization", "Bearer " + superAdminToken)

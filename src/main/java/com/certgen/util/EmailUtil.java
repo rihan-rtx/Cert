@@ -24,7 +24,8 @@ public class EmailUtil {
 
         if (SENDER_EMAIL == null || SENDER_EMAIL.trim().isEmpty()
                 || SENDER_PASSWORD == null || SENDER_PASSWORD.trim().isEmpty()) {
-            System.err.println("Email credentials not configured (set CERTGEN_SENDER_EMAIL and CERTGEN_SENDER_PASSWORD). Skipping email.");
+            System.err.println(
+                    "Email credentials not configured (set CERTGEN_SENDER_EMAIL and CERTGEN_SENDER_PASSWORD). Skipping email.");
             return false;
         }
 
